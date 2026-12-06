@@ -34,6 +34,7 @@ class SeriesInfo:
     slice_keys: list = field(default_factory=list)   # per file: position along the slice normal (or instance nr)
     frames: int = 0                      # multiframe file (XA run, US loop): its own entry with this many frames
     instance: int = 0
+    kind: str = ""                       # "images": pictures (JPG / PNG run exported from a console), see images.py
 
     def middle_file(self):
         """File of the spatially middle slice (file order is arbitrary), used for the thumbnail."""
@@ -133,6 +134,7 @@ def scan_folder(paths, progress=None, cancelled=lambda: False) -> list[SeriesInf
     """Find every DICOM file (recursively) and group them per SeriesInstanceUID.
     Archives (.zip / .rar / .7z ...) given directly or found in the folders are extracted first (nested up to 3)."""
     from .archive import ArchiveError, extract_archive, is_archive
+    from .images import group_images, is_image_file
     if isinstance(paths, str):
         paths = [paths]
     files, arc_errors = [], []
@@ -160,6 +162,8 @@ def scan_folder(paths, progress=None, cancelled=lambda: False) -> list[SeriesInf
                 if progress:
                     progress(0, 0, f"Finding files... {len(files)}")     # total 0 = busy indicator
 
+    pictures = [f for f in files if is_image_file(f)]
+    files = [f for f in files if not is_image_file(f)]
     series: dict[str, SeriesInfo] = {}
     total = len(files)
     for i, (f, ds) in enumerate(_read_parallel(files, _read_header, cancelled)):
@@ -196,7 +200,9 @@ def scan_folder(paths, progress=None, cancelled=lambda: False) -> list[SeriesInf
         if not s.is_dwi and len(s.files) <= 3 and s.modality == "MR" and dwi_info(ds) is not None:
             s.is_dwi = True
 
-    result = sorted(series.values(), key=lambda s: (s.study_date, s.series_number, s.instance))
+    # pictures: exported runs (Seq / Ser / Img names) always, other pictures only when there is no DICOM image
+    pictures = group_images(pictures, use_unnamed=not series) if pictures else []
+    result = sorted(list(series.values()) + pictures, key=lambda s: (s.study_date, s.series_number, s.instance))
     if not result and arc_errors:
         raise RuntimeError("\n\n".join(arc_errors))
     for i, s in enumerate(result):
@@ -204,7 +210,11 @@ def scan_folder(paths, progress=None, cancelled=lambda: False) -> list[SeriesInf
             break
         if progress:
             progress(i, len(result), "Creating thumbnails...")
-        s.thumbnail = _make_thumbnail(s.middle_file())
+        if s.kind == "images":
+            from .images import thumbnail
+            s.thumbnail = thumbnail(s.middle_file())
+        else:
+            s.thumbnail = _make_thumbnail(s.middle_file())
     if progress:
         progress(1, 1, "Done")
     return result
@@ -374,6 +384,9 @@ def _window_from(ds):
 
 
 def load_series(info: SeriesInfo, progress=None, cancelled=lambda: False) -> Volume:
+    if info.kind == "images":
+        from .images import load_images
+        return load_images(info, progress, cancelled)
     if len(info.files) == 1:
         return _load_multiframe(info)
 
@@ -452,8 +465,10 @@ class FrameLoader:
     frames) in a background thread, so the run opens at once. A frame wanted before the thread reaches it is
     decoded on the spot (Volume.frame). The decoder holds the GIL, so more threads would not be faster."""
 
-    def __init__(self, vol, path, slope, inter):
+    def __init__(self, vol, path, slope, inter, order=None, lin=None):
         self.vol, self.path, self.slope, self.inter = vol, path, slope, inter
+        self.order = order          # slot k of the volume = frame order[k] of the file (enhanced stacks)
+        self.lin = lin              # per slot (slope, intercept), when frames rescale differently
         self.ready = np.zeros(vol.data.shape[0], bool)
         self.error = None
 
@@ -461,9 +476,10 @@ class FrameLoader:
         threading.Thread(target=self._run, daemon=True).start()
 
     def _decode(self, k):
-        a = pixel_array(self.path, index=int(k))
-        if self.slope != 1 or self.inter != 0:
-            a = a * self.slope + self.inter
+        a = pixel_array(self.path, index=int(self.order[k] if self.order is not None else k))
+        slope, inter = self.lin[k] if self.lin is not None else (self.slope, self.inter)
+        if slope != 1 or inter != 0:
+            a = a * slope + inter
         self.vol.data[k] = a
         self.ready[k] = True
 
@@ -502,20 +518,104 @@ def _geometry(ds):
     return sz, sy, sx
 
 
+def _fg(ds, k, seq):
+    """Functional group `seq` (e.g. "PixelMeasuresSequence") of frame k of an enhanced multiframe file: the
+    per-frame group when it has it, else the shared one (Siemens enhanced MR keeps geometry per frame)."""
+    for groups, i in (("PerFrameFunctionalGroupsSequence", k), ("SharedFunctionalGroupsSequence", 0)):
+        try:
+            g = ds.get(groups)
+            if g is not None and len(g) > i and seq in g[i] and len(g[i].get(seq)):
+                return g[i].get(seq)[0]
+        except (AttributeError, TypeError, IndexError):
+            pass
+    return None
+
+
+def _enhanced_geometry(ds, n):
+    """Patient geometry of an enhanced multiframe image (Enhanced MR / CT: one file, one frame per slice) from its
+    functional groups, or None when the frames are not one stack of parallel, distinct slices (a run, several
+    echoes or time points at one position). Returns (order, origin, direction, (sz, sy, sx), frame (slope,
+    intercept) list in `order`)."""
+    pos, ori = [], None
+    for k in range(n):
+        pp, po = _fg(ds, k, "PlanePositionSequence"), _fg(ds, k, "PlaneOrientationSequence")
+        ipp = pp.get("ImagePositionPatient") if pp is not None else None
+        iop = po.get("ImageOrientationPatient") if po is not None else None
+        if ipp is None or iop is None or len(ipp) != 3 or len(iop) != 6:
+            return None
+        iop = np.array(iop, float)
+        if ori is None:
+            ori = iop
+        elif np.abs(iop - ori).max() > 1e-3:
+            return None                                   # frames of several planes (a localizer)
+        pos.append(np.array(ipp, float))
+    normal = np.cross(ori[:3], ori[3:])
+    if np.linalg.norm(normal) < 0.5:
+        return None
+    keys = np.array([p @ normal for p in pos])
+    order = np.argsort(keys, kind="stable")
+    steps = np.diff(keys[order])
+    if n > 1 and (steps < 1e-3).any():
+        return None                                       # repeated positions: not a single stack
+    pm = _fg(ds, 0, "PixelMeasuresSequence")
+    ps = pm.get("PixelSpacing") if pm is not None else None
+    if ps is None:
+        ps = ds.get("PixelSpacing", [1, 1])
+    sy, sx = float(ps[0]), float(ps[1])
+    if n > 1:
+        sz = float(np.median(steps))
+    else:
+        sz = float((pm.get("SpacingBetweenSlices") or pm.get("SliceThickness") or 1) if pm is not None else 1)
+    lin = []
+    for k in order:
+        vt = _fg(ds, int(k), "PixelValueTransformationSequence")
+        lin.append((float(vt.get("RescaleSlope", 1) or 1), float(vt.get("RescaleIntercept", 0) or 0))
+                   if vt is not None else (float(ds.get("RescaleSlope", 1) or 1),
+                                           float(ds.get("RescaleIntercept", 0) or 0)))
+    return ([int(k) for k in order], tuple(float(v) for v in pos[order[0]]), _direction_from_iop(ori),
+            (sz, sy, sx), lin)
+
+
+def _enhanced_window(ds):
+    """(ww, wl) of an enhanced multiframe file: Frame VOI LUT of the first frame / shared group, else the top."""
+    voi = _fg(ds, 0, "FrameVOILUTSequence")
+    if voi is not None:
+        ww, wl = _window_from(voi)
+        if ww and wl is not None:
+            return ww, wl
+    return _window_from(ds)
+
+
 def _load_multiframe(info: SeriesInfo) -> Volume:
     path = info.files[0]
     head = pydicom.dcmread(path, stop_before_pixels=True)
     n = int(head.get("NumberOfFrames", 1) or 1)
+    # Enhanced MR / CT: the geometry is in the functional groups (often per frame). Reading only the top-level /
+    # shared Pixel Spacing gave 1 × 1 mm pixels for a 0.37 mm TOF: the 3D looked squashed along the slices.
+    geo = _enhanced_geometry(head, n) if _frame_time(head) is None else None
     progressive = (n > 4 and head.file_meta.TransferSyntaxUID.is_compressed and head.get("SamplesPerPixel", 1) == 1
                    and str(head.get("PhotometricInterpretation", "")) == "MONOCHROME2")
     if progressive:
-        return _load_progressive(info, head, n)
+        return _load_progressive(info, head, n, geo)
     ds = pydicom.dcmread(path)
     arr = _to_gray(ds, ds.pixel_array)
     if arr.ndim == 2:
         arr = arr[None]
+    if geo is not None and arr.shape[0] == n:
+        order, origin, direction, spacing, lin = geo
+        vol = np.empty(arr.shape, np.float32)
+        for i, k in enumerate(order):
+            vol[i] = arr[k].astype(np.float32) * lin[i][0] + lin[i][1]
+        if str(ds.get("PhotometricInterpretation", "")) == "MONOCHROME1":
+            vol = vol.max() + vol.min() - vol
+        ww, wl = _enhanced_window(ds)
+        return Volume(
+            data=_finalize(vol), spacing=(abs(spacing[0]) or 1.0, spacing[1], spacing[2]), origin=origin,
+            modality=info.modality, description=info.description, patient=info.patient, default_ww=ww,
+            default_wl=wl, uid=info.uid, files=[info.files[0]] * n, direction=direction,
+            frame_uid=_frame_uid(ds, info))
     vol = _rescale(ds, arr)
-    ww, wl = _window_from(ds)
+    ww, wl = _enhanced_window(ds)
     from .dsa import hint_from_dataset
     return Volume(
         data=_finalize(vol),
@@ -533,17 +633,32 @@ def _load_multiframe(info: SeriesInfo) -> Volume:
     )
 
 
-def _load_progressive(info, head, n):
-    """Compressed grayscale run: frame 1 and the mask frames now, the rest in the background (FrameLoader)."""
+def _load_progressive(info, head, n, geo=None):
+    """Compressed grayscale run: frame 1 and the mask frames now, the rest in the background (FrameLoader).
+    `geo` (_enhanced_geometry): an enhanced stack, decoded in slice order with its patient geometry."""
     from .dsa import hint_from_dataset
     slope = float(head.get("RescaleSlope", 1) or 1)
     inter = float(head.get("RescaleIntercept", 0) or 0)
-    bits, signed = int(head.get("BitsStored", 16) or 16), int(head.get("PixelRepresentation", 0) or 0)
+    if geo is not None:
+        slope, inter = geo[4][0]
+    bits,signed = int(head.get("BitsStored", 16) or 16), int(head.get("PixelRepresentation", 0) or 0)
     lo = -(2 ** (bits - 1)) if signed else 0
     hi = 2 ** (bits - 1) - 1 if signed else 2 ** bits - 1
-    small = slope == int(slope) and inter == int(inter) and -32768 <= min(lo * slope, hi * slope) + inter \
-        and max(lo * slope, hi * slope) + inter <= 32767
-    ww, wl = _window_from(head)
+    lins = geo[4] if geo is not None else [(slope, inter)]
+    small = all(s == int(s) and i == int(i) and -32768 <= min(lo * s, hi * s) + i and max(lo * s, hi * s) + i <= 32767
+                for s, i in lins)
+    ww, wl = _enhanced_window(head)
+    if geo is not None:
+        order, origin, direction, spacing, _ = geo
+        vol = Volume(
+            data=np.zeros((n, int(head.Rows), int(head.Columns)), np.int16 if small else np.float32),
+            spacing=(abs(spacing[0]) or 1.0, spacing[1], spacing[2]), origin=origin, modality=info.modality,
+            description=info.description, patient=info.patient, default_ww=ww, default_wl=wl, uid=info.uid,
+            files=[info.files[0]] * n, direction=direction, frame_uid=_frame_uid(head, info))
+        vol.loader = FrameLoader(vol, info.files[0], slope, inter, order=order, lin=geo[4])
+        vol.loader.wait(n // 2)
+        vol.loader.start()
+        return vol
     hint = hint_from_dataset(head, n)
     vol = Volume(
         data=np.zeros((n, int(head.Rows), int(head.Columns)), np.int16 if small else np.float32),

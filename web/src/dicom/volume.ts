@@ -6,6 +6,7 @@
  */
 import { directionFromIop, type M3, type V3 } from "../geometry";
 import { openFrames, type FrameReader } from "./frames";
+import { decodePicture, preparePictures } from "./images";
 import { normal, parse, readHeader, type DsaHint, type Header } from "./header";
 import { decodeFrame, frameInfo, frameRanges, gather, isNative, NO_CODECS, unsupportedReason, type Decoded } from "./pixels";
 import { decodePool } from "./pool";
@@ -32,6 +33,8 @@ export class Volume {
   readonly monochrome1: boolean;
   readonly dsaHint: DsaHint | null;
   readonly multiframe: boolean;
+  /** A run / loop (a multiframe file or an exported picture run): starts at frame 1, plays on opening. */
+  readonly run: boolean;
   /** Image axes (column index, row index, slice index) → patient LPS, row-major 3×3. */
   readonly direction: M3;
   /** Image Position (Patient) of each slice in display order (null: no geometry, or a multiframe run). */
@@ -51,6 +54,7 @@ export class Volume {
     const h = items[Math.min(items.length - 1, Math.max(0, s.multiframe ? 0 : first))].h;
     this.series = s;
     this.multiframe = s.multiframe;
+    this.run = s.multiframe || (!!s.images && items.length > 1);
     this.n = s.multiframe ? h.frames : items.length;
     this.rows = h.rows;
     this.cols = h.cols;
@@ -67,7 +71,7 @@ export class Volume {
     this.description = s.description;
     this.patient = h.patientName;
     this.monochrome1 = h.photometric === "MONOCHROME1";
-    this.dsaHint = s.multiframe ? h.dsa : null;
+    this.dsaHint = s.multiframe || s.images ? h.dsa : null;
     this.direction = directionFromIop(items[0].h.iop);
     this.positions = !s.multiframe && items.every((i) => i.h.iop && i.h.ipp) ? items.map((i) => i.h.ipp!.slice(0, 3) as V3) : null;
     this.space = h.frameOfRef || h.studyUid;
@@ -213,13 +217,13 @@ export function stackOrder(instances: Instance[]): Instance[] {
 
 /** Open a series: resolves once frame `first` (default: 1st frame of a run, middle slice of a stack) is shown. */
 export async function openSeries(s: Series): Promise<{ vol: Volume; first: number }> {
-  const items = s.multiframe ? s.instances.slice(0, 1) : stackOrder(s.instances);
+  if (s.images) await preparePictures(s);           // grey or colour
+  const items = s.multiframe ? s.instances.slice(0, 1) : s.images ? s.instances : stackOrder(s.instances);
   const h = items[0].h;
-  const why = unsupportedReason(h);
+  const why = s.images ? null : unsupportedReason(h);
   if (why) throw new Error(why);
   const n = s.multiframe ? h.frames : items.length;
-  const dynamic = s.multiframe && h.frameTimeMs !== null;
-  const first = dynamic || s.multiframe ? 0 : Math.floor(n / 2);   // a run starts at its first frame
+  const first = s.multiframe || s.images ? 0 : Math.floor(n / 2);   // a run starts at its first frame
   const vol = new Volume(s, items, first);
   const firstNeeded = [first, ...(vol.dsaHint?.mask ?? (s.multiframe && n > 1 ? [1] : []))];
   await vol.want(firstNeeded);
@@ -238,8 +242,8 @@ class Loader {
   constructor(private vol: Volume, private s: Series, private items: Instance[], first: number) {
     const n = vol.n;
     this.todo = Array.from({ length: n }, (_, k) => k);
-    if (!s.multiframe) this.todo.sort((a, b) => Math.abs(a - first) - Math.abs(b - first));   // outward from the middle
-    const compressed = !isNative(items[0].h.transferSyntax);
+    if (!s.multiframe && !s.images) this.todo.sort((a, b) => Math.abs(a - first) - Math.abs(b - first));   // outward from the middle
+    const compressed = !s.images && !isNative(items[0].h.transferSyntax);
     this.parallel = compressed ? decodePool().size + 1 : 6;
   }
 
@@ -305,6 +309,10 @@ class Loader {
   }
 
   private async load(k: number, urgent: boolean): Promise<[Decoded, Header]> {
+    if (this.s.images) {
+      const h = this.items[k].h;
+      return [await decodePicture(this.items[k].src, h), h];
+    }
     let bytes: Uint8Array;
     let h: Header;
     if (this.s.multiframe) {

@@ -2,11 +2,13 @@
  *  window stored in the header, else the 1–99 % range. */
 import { quantiles } from "../dsa";
 import { openFrames } from "./frames";
+import { pictureThumbnail } from "./images";
 import { decodeFrame, frameInfo, isNative, NO_CODECS, unsupportedReason } from "./pixels";
 import { decodePool } from "./pool";
 import type { Series } from "./scan";
 
 export async function makeThumbnail(s: Series, size = 96): Promise<HTMLCanvasElement | null> {
+  if (s.images) return pictureThumbnail(s, size);
   const inst = s.multiframe ? s.instances[0] : [...s.instances].sort((a, b) => a.key - b.key)[Math.floor(s.instances.length / 2)];
   if (unsupportedReason(inst.h)) return null;
   const reader = await openFrames(inst.src);         // one frame of a run, not the whole file

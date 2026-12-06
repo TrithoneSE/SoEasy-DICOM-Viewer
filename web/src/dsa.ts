@@ -14,6 +14,9 @@ export const LOG_SCALE = 1000;        // LIN data: log difference × this, so a 
 // 0.6 × gives a little more contrast, as the owner asked (dcv/dsa.py).
 export const DSA_WW_FACTOR = 0.6;
 export const DSA_BACKGROUND = 0.64;
+/** A mask frame whose middle spreads over less than this share of the frame's grey range shows no anatomy: the run
+ *  was subtracted by the console already (an exported DSA), or it is blank. Subtracting it again flips the vessels. */
+export const FLAT_SPREAD = 0.12;
 
 /** What DSA needs from a loaded run: frames as stored values (after rescale), row-major. */
 export interface Frames {
@@ -56,6 +59,8 @@ export class DSA {
   readonly defaultMask: number[];
   readonly defaultShift: [number, number];
   readonly log: boolean;
+  /** Pictures exported from a console show attenuation bright: mask − live keeps the usual DSA look. */
+  readonly negate: boolean;
   mask: number[];
   shift: [number, number];
   private cache: { key: string; img: Float32Array } | null = null;
@@ -66,6 +71,7 @@ export class DSA {
     this.defaultMask = hint?.mask?.length ? [...hint.mask] : [Math.min(1, n - 1)];    // the second frame
     this.defaultShift = hint ? [hint.shift[0], hint.shift[1]] : [0, 0];
     this.log = !!hint?.log;
+    this.negate = !!hint?.negate;
     this.mask = [...this.defaultMask];
     this.shift = [...this.defaultShift];
     this.out = new Float32Array(vol.rows * vol.cols);
@@ -83,6 +89,25 @@ export class DSA {
 
   move(dy: number, dx: number): void {
     this.shift = [round(this.shift[0] + dy, 3), round(this.shift[1] + dx, 3)];
+  }
+
+  /** True when the mask frame shows no anatomy (FLAT_SPREAD): the 5–95 % spread of its middle (the overlay text of
+   *  exported pictures sits at the sides) against the whole frame's range, like dcv/dsa.py. */
+  maskIsFlat(): boolean {
+    const f = this.vol.frame(this.mask[0]);
+    const h = this.vol.rows, w = this.vol.cols;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < f.length; i++) {
+      const v = f[i];
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    if (!(hi > lo)) return true;
+    const r0 = Math.floor(h / 6), r1 = h - r0, c0 = Math.floor(w / 3), c1 = w - c0;
+    const mid = new Float32Array((r1 - r0) * (c1 - c0));
+    for (let r = r0, j = 0; r < r1; r++) for (let c = c0; c < c1; c++) mid[j++] = f[r * w + c];
+    const [p5, p95] = quantiles(mid, 0.05, 0.95);
+    return p95 - p5 < FLAT_SPREAD * (hi - lo);
   }
 
   /** Frames the subtraction needs decoded before frame k can be shown. */
@@ -126,6 +151,7 @@ export class DSA {
     const f = this.vol.frame(k);
     if (this.log) for (let i = 0; i < m.length; i++) out[i] = Math.log(Math.max(f[i], 0) + 1) * LOG_SCALE - m[i];
     else for (let i = 0; i < m.length; i++) out[i] = f[i] - m[i];
+    if (this.negate) for (let i = 0; i < m.length; i++) out[i] = -out[i];
     return out;
   }
 

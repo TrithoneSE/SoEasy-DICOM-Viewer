@@ -16,6 +16,9 @@ LOG_SCALE = 1000.0          # LIN data: log difference × this, so a window of a
 # on a light background instead of pitch black (tuned on real Siemens runs; adjust with the W/L tool).
 DSA_WW_FACTOR = 0.6
 DSA_BACKGROUND = 0.64
+# A mask frame whose middle spreads over less than this share of the frame's grey range shows no anatomy: the run
+# was subtracted by the console already (an exported DSA), or it is blank. Subtracting it again flips the vessels.
+FLAT_SPREAD = 0.12
 
 
 def shift_image(img, dy, dx):
@@ -71,6 +74,9 @@ class DSA:
         self.default_mask = hint.get("mask") or [min(1, n - 1)]       # the second frame
         self.default_shift = tuple(hint.get("shift", (0.0, 0.0)))
         self.log = bool(hint.get("log", False))
+        # pictures exported from a console show attenuation bright (radiograph style): mask − live keeps the
+        # usual DSA look (contrast dark on a light background)
+        self.negate = bool(hint.get("negate", False))
         self.mask = list(self.default_mask)
         self.shift = self.default_shift
         self._cache = None
@@ -104,9 +110,21 @@ class DSA:
             self._cache = (key, shift_image(m, *self.shift) if any(self.shift) else m)
         return self._cache[1]
 
+    def mask_is_flat(self):
+        """True when the mask frame shows no anatomy (see FLAT_SPREAD): the 5th–95th percentile spread of its middle
+        (the overlay text of exported pictures sits at the sides) against the whole frame's range."""
+        m = np.asarray(self._frame(self.mask[0]), np.float32)
+        h, w = m.shape
+        lo, hi = float(m.min()), float(m.max())
+        if hi <= lo:
+            return True
+        p5, p95 = np.percentile(m[h // 6:h - h // 6, w // 3:w - w // 3], (5, 95))
+        return (p95 - p5) < FLAT_SPREAD * (hi - lo)
+
     def subtract(self, k):
         """Frame k minus the (shifted) mask: about 0 for background, negative where contrast attenuates."""
-        return self._prep(self._frame(k)) - self.mask_image()
+        d = self._prep(self._frame(k)) - self.mask_image()
+        return -d if self.negate else d
 
     def suggest_window(self, native_ww, current=None):
         """(ww, wl) of the subtracted run: DSA_WW_FACTOR × the window the run was shown with, "no change" at

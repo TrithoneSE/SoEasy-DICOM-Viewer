@@ -1,3 +1,7 @@
+/** Version of the app (dcv/__init__.py, shared with the desktop) and its build (commit · date): vite.config.ts. */
+declare const __APP_VERSION__: string;
+declare const __APP_BUILD__: string;
+
 // Emscripten builds of the codecs (CommonJS factories, no typings of their own).
 declare module "@cornerstonejs/codec-charls/decodewasmjs" {
   const factory: (opts?: object) => Promise<any>; // eslint-disable-line @typescript-eslint/no-explicit-any

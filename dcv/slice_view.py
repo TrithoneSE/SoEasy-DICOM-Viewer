@@ -98,6 +98,7 @@ class CineBar(QWidget):
         self.play = button("c_play", "Play / pause  [Space]", view.toggle_cine)
         button("c_next", "Next frame", lambda: view.set_index(view.index + 1))
         button("c_next_series", "Next series", lambda: view.seriesStep.emit(view, 1))
+        button("video", "Export video (MP4 / GIF)...  [Ctrl+Shift+E]", view.videoRequested.emit)
         self.fps = QSpinBox()
         self.fps.setRange(1, 60)
         self.fps.setSuffix(" fps")
@@ -134,6 +135,7 @@ class SliceView(QWidget):
     status = Signal(str)
     cineChanged = Signal(object)         # play / pause of this viewport changed
     seriesStep = Signal(object, int)     # cine bar: previous (-1) / next (+1) series in this viewport
+    videoRequested = Signal()            # cine bar: export this viewport's frames as a video
     planeChanged = Signal(object)        # shown slice / series / plane changed (others redraw their reference lines)
 
     def __init__(self, orientation="axial", parent=None):

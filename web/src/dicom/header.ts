@@ -7,6 +7,7 @@ export interface DsaHint {
   shift: [number, number];      // Mask Sub-pixel Shift: (row, column) offset of the mask
   log: boolean;                 // Pixel Intensity Relationship LIN: subtract logarithms
   recommended: boolean;         // Recommended Viewing Mode = SUB
+  negate?: boolean;             // pictures exported from a console (attenuation bright): mask − live
 }
 
 export interface Header {

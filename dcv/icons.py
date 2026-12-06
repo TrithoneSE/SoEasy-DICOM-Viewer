@@ -90,6 +90,7 @@ SVG = {
     "inspect": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M20 20l-4.8-4.8M10.5 9.8v3.7"/>' + _DOT.format(10.5, 7.4),
     "undo": '<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
     "camera": '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+    "video": '<rect x="3" y="6" width="12.5" height="12" rx="2"/><path d="M15.5 10.5l5.5-3v9l-5.5-3z"/>',
     "quality": '<path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/>' + _DOT.format(12, 18),
     "palette": '<path d="M12 3a9 9 0 1 0 0 18c1.2 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.7 '
                '1.7-1.7H16a5 5 0 0 0 5-5c0-4-4-7.2-9-7.2z"/>' + _DOT.format(7.5, 11) + _DOT.format(10, 7.5)

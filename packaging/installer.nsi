@@ -10,6 +10,7 @@ SetCompressorDictSize 64
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "FileFunc.nsh"
+!include "Sections.nsh"
 
 !define APP "SoEasy DICOM Viewer"
 !define EXE "${APP}.exe"
@@ -65,6 +66,7 @@ Function .onInit
     Abort
   ${EndIf}
   SetRegView 64
+  Call UpdateMode
 FunctionEnd
 
 Function un.onInit
@@ -122,6 +124,19 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecFolder} "Right-click a folder (CD, USB stick, download) and open the DICOM studies in it."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDcm} "Adds ${APP} to Open with for .dcm files. Your current default program stays."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+; Setup.exe /S /UPDATE, run by the viewer's own updater (dcv/updater.py): the program is replaced, the optional parts
+; (desktop shortcut, Explorer entries) stay as the user left them
+Function UpdateMode
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R1
+  ${IfNot} ${Errors}
+    !insertmacro UnselectSection ${SecDesktop}
+    !insertmacro UnselectSection ${SecFolder}
+    !insertmacro UnselectSection ${SecDcm}
+  ${EndIf}
+FunctionEnd
 
 Section "Uninstall"
   Delete "$DESKTOP\${APP}.lnk"

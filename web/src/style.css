@@ -348,6 +348,17 @@ dialog {
   user-select: text;
 }
 #collage { width: min(860px, calc(100vw - 24px)); max-width: none; max-height: calc(100vh - 24px); overflow-y: auto; }
+#video { width: min(620px, calc(100vw - 24px)); max-width: none; }
+#welcome .version { font-size: 11px; color: var(--muted, #9a9aa2); margin-top: 6px; }
+#brand-version { margin-left: 6px; font-size: 10px; color: var(--muted, #9a9aa2); }
+.version-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.version-line button { padding: 3px 10px; font-size: 12px; }
+#video progress { width: 100%; margin: 4px 0 12px; }
+#video p { font-size: 13px; color: var(--muted, #9a9aa2); }
+#video .vid-runs { display: flex; flex-direction: column; gap: 2px; max-height: 34vh; overflow-y: auto; margin: 6px 0 10px; padding: 6px 8px; border: 1px solid #3a3a40; border-radius: 6px; font-size: 14px; }
+#video .vid-runs label { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+#video .vid-runs span { color: var(--muted, #9a9aa2); font-size: 12px; }
+#video .col-form button { padding: 4px 10px; }
 .col-form { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; font-size: 13px; }
 .col-form label { display: flex; align-items: center; gap: 6px; }
 .col-form label[hidden] { display: none; }

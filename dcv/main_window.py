@@ -12,9 +12,9 @@ import os
 
 import numpy as np
 import pydicom
-from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QRectF, QSize, Qt, QThread, Signal
+from PySide6.QtCore import QEvent, QMimeData, QObject, QPoint, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (
-    QAction, QActionGroup, QColor, QDrag, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap,
+    QAction, QActionGroup, QColor, QDesktopServices, QDrag, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap,
 )
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QDoubleSpinBox, QFileDialog, QFormLayout,
@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QWidgetAction,
 )
 
-from . import privacy, tf_model, theme
+from . import __version__, privacy, tf_model, theme
 from .archive import ARCHIVE_EXT, is_archive
 from .busy import BusyDialog
 from .dti import fit_tensor, load_dwi
@@ -38,6 +38,7 @@ from .segment import ANTI_LEAK_MM, Segment, VolumeState, auto_grow
 from .slice_view import COLORMAPS, FILTERS, TF_COLORMAP, SliceView
 from .tools import BASIC_TOOLS, EXTRA_TOOLS, MEASURE_ORDER, ToolBank, abc2_dialog
 from .tract_window import TractWindow
+from . import updater
 from .ui import cmap_icon
 from .viewport import SERIES_MIME, ViewportFrame
 from .vr_window import VRWindow
@@ -216,6 +217,11 @@ class WelcomePanel(QWidget):
         title.setAlignment(Qt.AlignCenter)
         title.setStyleSheet("font-size: 19px; font-weight: 600;")
         lay.addWidget(title)
+        ver = QLabel(f"Version {__version__}")
+        ver.setObjectName("version")
+        ver.setAlignment(Qt.AlignCenter)
+        ver.setStyleSheet(f"color: {theme.MUTED}; font-size: 11px;")
+        lay.addWidget(ver)
         sub = QLabel("Open a study to start")
         sub.setAlignment(Qt.AlignCenter)
         sub.setStyleSheet(f"color: {theme.MUTED}; font-size: 13px; margin-bottom: 6px;")
@@ -397,11 +403,17 @@ class GridPicker(QWidget):
 
 class MainWindow(QMainWindow):
     windows = []        # every open main window (keeps the extra ones alive)
+    update_checked = False      # the automatic update check runs once per program start
+    _update_signal = Signal(object, bool)       # (updater.Release / None / Exception, manual) from the check thread
 
     def __init__(self):
         super().__init__()
         MainWindow.windows.append(self)
-        self.setWindowTitle("SoEasy DICOM Viewer")
+        self._update_signal.connect(self._on_update_result)
+        if updater.auto_check_wanted() and not MainWindow.update_checked:
+            MainWindow.update_checked = True
+            QTimer.singleShot(4000, self._check_updates)
+        self.setWindowTitle(f"SoEasy DICOM Viewer {__version__}")
         self.resize(1600, 950)
         self.setAcceptDrops(True)
         self.setStyleSheet(theme.main_stylesheet())
@@ -438,6 +450,18 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.progress)
         self.mouse_lbl = QLabel()
         self.statusBar().addPermanentWidget(self.mouse_lbl)
+        self.update_btn = QPushButton()                  # shown when a newer version is on GitHub
+        self.update_btn.setCursor(Qt.PointingHandCursor)
+        self.update_btn.setStyleSheet(f"QPushButton {{ background: {theme.ACCENT}; color: white; border: none; "
+                                      f"border-radius: 4px; padding: 2px 10px; }}")
+        self.update_btn.hide()
+        self.update_btn.clicked.connect(lambda: self._show_update(self._update_release))
+        self.statusBar().addPermanentWidget(self.update_btn)
+        self.version_lbl = QLabel(f"v{__version__}")
+        self.version_lbl.setToolTip("Version of SoEasy DICOM Viewer (Help → About: copy it for a report)")
+        self.version_lbl.setStyleSheet(f"color: {theme.MUTED}; padding: 0 6px;")
+        self.statusBar().addPermanentWidget(self.version_lbl)
+        self._update_release = None
         self.welcome = WelcomePanel(self.center, self.open_folder, self.open_files)
         self.loading = LoadingOverlay(self.center)
         self._loading_title = "Loading..."
@@ -524,6 +548,12 @@ class MainWindow(QMainWindow):
         self.act_dsa_reset.setShortcuts([QKeySequence("Ctrl+Shift+/"), QKeySequence("Ctrl+?")])
         self.act_dsa_shift = act("Pixel-shift", "Manual pixel-shift (drag the mask)",
                                  lambda: self._dsa_tool("dsa_shift"), "Shift+M", None, "dsa_shift")
+        self.act_video = act("Video", "Export video (MP4 / GIF)...", self._export_video, "Ctrl+Shift+E",
+                             "Export the frames of the active viewport as an MP4 video or animated GIF "
+                             "(as shown: window, DSA, colour map)", "video")
+        self.act_video_all = act("Videos (all runs)", "Export videos of all runs...", self._export_all_videos,
+                                 "Ctrl+Alt+E", "One video per run of the study (DSA / XA, picture runs) in a folder",
+                                 "video")
         self.act_dsa_auto = act("Auto shift", "Auto pixel-shift (click in the yellow square)\tCtrl+M",
                                 lambda: self._dsa_tool("dsa_auto"), None, None, "dsa_auto")
         self.act_mpr = act("MPR", "MPR...", self.open_mpr, "Ctrl+M",
@@ -621,7 +651,7 @@ class MainWindow(QMainWindow):
         onoff = dm.addAction(icon("dsa"), "Subtraction on / off\t/")   # not act_dsa itself: it owns this menu
         onoff.triggered.connect(self.act_dsa.trigger)
         for a in (None, self.act_dsa_mask, self.act_dsa_reset, None, self.act_dsa_shift,
-                  self.act_dsa_auto):
+                  self.act_dsa_auto, None, self.act_video, self.act_video_all):
             dm.addAction(a) if a else dm.addSeparator()
         self.act_dsa.setMenu(dm)
         tb.addAction(self.act_dsa)
@@ -705,6 +735,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(self._act("Save viewport image...", self._save_image, "Ctrl+S"))
         m.addAction(self._act("Copy viewport image", self._copy_image, "Ctrl+Shift+C"))
+        m.addAction(self.act_video)
+        m.addAction(self.act_video_all)
         m.addAction(self.act_collage)
         m.addAction(self.act_tags)
         m.addSeparator()
@@ -764,6 +796,14 @@ class MainWindow(QMainWindow):
         m.addAction(self._act("ABC/2 volume calculator...", self._abc2))
         m = mb.addMenu("&Help")
         m.addAction(self.act_help)
+        m.addSeparator()
+        m.addAction(self._act("Check for updates...", lambda: self._check_updates(manual=True)))
+        self.act_auto_update = QAction("Check for updates at start", self, checkable=True)
+        self.act_auto_update.setChecked(updater.settings().get("auto_check", True))
+        self.act_auto_update.toggled.connect(lambda on: updater.save_settings(auto_check=bool(on)))
+        m.addAction(self.act_auto_update)
+        m.addSeparator()
+        m.addAction(self._act("About SoEasy DICOM Viewer", self._about))
         self._refresh_wl_ui()
 
     def _update_mouse_label(self):
@@ -789,6 +829,7 @@ class MainWindow(QMainWindow):
         s.status.connect(lambda m: self.statusBar().showMessage(m, 3000))
         s.cineChanged.connect(self._on_cine_changed)
         s.seriesStep.connect(self._series_step)
+        s.videoRequested.connect(self._export_video)
         s.ref_sources = self._ref_sources
         s.show_ref_lines = self.ref_lines
         s.planeChanged.connect(self._on_plane_changed)
@@ -1316,11 +1357,11 @@ class MainWindow(QMainWindow):
         patients = {s.patient for s in self.series.values() if s.derived is None}
         first = next((s for s in self.series.values() if s.derived is None), None)
         if first is None:
-            self.setWindowTitle("SoEasy DICOM Viewer")
+            self.setWindowTitle(f"SoEasy DICOM Viewer {__version__}")
             return
         who = "Several patients" if len(patients) > 1 else " - ".join(
             x for x in (privacy.name(first.patient), privacy.date(first.study_date)) if x)
-        self.setWindowTitle(f"{who} - SoEasy DICOM Viewer")
+        self.setWindowTitle(f"{who} - SoEasy DICOM Viewer {__version__}")
 
     def _toggle_privacy(self):
         """Hide / show the patient identity in every window (screenshots, teaching)."""
@@ -1861,6 +1902,41 @@ class MainWindow(QMainWindow):
             s.grab().save(path)
             self.statusBar().showMessage(f"Saved: {path}", 5000)
 
+    def _export_video(self):
+        s = self._active_slice()
+        if s is None or s.count() < 2:
+            self.statusBar().showMessage("Export video needs a series with several images in the active viewport.",
+                                         6000)
+            return
+        from .video import export_dialog
+        path = export_dialog(self, s)
+        if path:
+            self.statusBar().showMessage(f"Video saved: {path}", 8000)
+
+    def _export_all_videos(self):
+        from .video import export_all_dialog
+        s = self._active_slice()
+        if s is not None:
+            s.set_cine(False)
+        infos = [it.data(Qt.UserRole) for it in self.series_list.series_items()]
+
+        def load(info):
+            if info.uid in self.states:
+                return self.states[info.uid]
+            return VolumeState(load_series(info))     # not cached: the runs are dropped one after the other
+
+        out = export_all_dialog(self, [i for i in infos if i is not None and i.derived is None], load)
+        if not out:
+            return
+        folder = os.path.dirname(out[0][0])
+        self.statusBar().showMessage(f"{len(out)} videos saved in {folder}", 10000)
+        box = QMessageBox(QMessageBox.Information, "Export videos of all runs",
+                          f"{len(out)} videos saved in:\n{folder}", QMessageBox.Ok, self)
+        open_btn = box.addButton("Open folder", QMessageBox.ActionRole)
+        box.exec()
+        if box.clickedButton() is open_btn:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
     def _copy_image(self):
         s = self._active_slice()
         if s:
@@ -1932,8 +2008,58 @@ class MainWindow(QMainWindow):
                     lengths.append(m._len(m.pts[0], m.pts[1], sr, sc) / 10)
         abc2_dialog(self, lengths)
 
+    # ============================================================== version / updates
+    def _about(self):
+        info = updater.version_info()
+        box = QMessageBox(self)
+        box.setWindowTitle("About SoEasy DICOM Viewer")
+        box.setIconPixmap(QApplication.windowIcon().pixmap(64, 64))
+        box.setText(f"<b>SoEasy DICOM Viewer {__version__}</b>")
+        box.setInformativeText(
+            f"{info}<br><br>Personal visualisation aid — not a certified diagnostic device.<br>"
+            f"GPL-3.0-or-later · <a href='{updater.PAGE}'>{updater.PAGE}</a><br><br>"
+            "Network: only the update check asks GitHub which version is the newest (Help menu, can be switched "
+            "off). No images or personal data are ever sent.")
+        box.setTextFormat(Qt.RichText)
+        copy = box.addButton("Copy version", QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Close)
+        box.exec()
+        if box.clickedButton() is copy:
+            QApplication.clipboard().setText(f"SoEasy DICOM Viewer {__version__} — {info}")
+            self.statusBar().showMessage("Version copied to the clipboard.", 3000)
+
+    def _check_updates(self, manual=False):
+        """Ask GitHub for the newest release in a background thread; the answer comes back on the GUI thread."""
+        if manual:
+            self.statusBar().showMessage("Checking for updates...")
+        updater.check_async(self._update_signal.emit, manual)
+
+    def _on_update_result(self, release, manual):
+        if isinstance(release, Exception):
+            if manual:
+                QMessageBox.warning(self, "Check for updates", f"Could not reach GitHub:\n{release}")
+            return
+        if release is None or not updater.is_newer(release.version, __version__):
+            if manual:
+                self.statusBar().clearMessage()
+                QMessageBox.information(self, "Check for updates",
+                                        f"SoEasy DICOM Viewer {__version__} is the newest version.")
+            return
+        self._update_release = release
+        self.update_btn.setText(f"Update {release.version} available")
+        self.update_btn.show()
+        if manual or updater.settings().get("skip") != release.version:
+            self._show_update(release)
+
+    def _show_update(self, release):
+        if release is None:
+            return
+        from .updater import update_dialog
+        update_dialog(self, release)
+
     def _help(self):
         QMessageBox.information(self, "Quick guide", (
+            f"SoEasy DICOM Viewer {__version__}  (Help → About: copy the version for a report)\n\n"
             "TOOLS & MOUSE BUTTONS\n"
             "  LEFT-click a tool button = assign it to the left mouse button (blue line)\n"
             "  RIGHT-click a tool button = assign it to the right mouse button (pink line)\n"
@@ -1951,7 +2077,11 @@ class MainWindow(QMainWindow):
             "  Ctrl+M (in DSA mode) auto pixel-shift: click inside the yellow square • Ctrl+Space cine at the "
             "series' frame rate\n"
             "  Runs play on opening. Cine bar (mouse over the run): previous / next series, previous / next frame,\n"
-            "  play / pause [Space], frames per second.\n\n"
+            "  play / pause [Space], frames per second, export video.\n"
+            "  Ctrl+Shift+E export video: MP4 (H.264) or GIF of the frames as shown (window, DSA, colour map).\n"
+            "  Ctrl+Alt+E videos of all runs: one MP4 / GIF per run of the study in a folder (DSA, original or both).\n"
+            "  Runs exported as pictures (…Seq10.Ser5.Img30.jpg) open as runs: one entry per Seq, A / B planes;\n"
+            "  no frame time in a picture, so they play at 10 frames/s (change it in the cine bar).\n\n"
             "SHORTCUTS: W W/L • M pan • Z zoom • S browse • L length • E ellipse • U rectangle • G polygon\n"
             "  O open polygon • A angle • C Cobb • D deviation • Y arrow • P pencil • T text\n"
             "  Q 3D cursor • K color picker • B brush • J seed • R W/L ROI • I invert • 0 auto W/L\n"

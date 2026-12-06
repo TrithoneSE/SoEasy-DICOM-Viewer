@@ -1,5 +1,6 @@
 /** Finding the DICOM images among picked files / archives and grouping them into series (dcv/loader.py scan_folder). */
 import { hasImage, NotDicom, parse, planeSuffix, readHeader, sliceKey, TruncatedHeader, type Header } from "./header";
+import { isPictureName, pictureSeries } from "./images";
 import { fileSource, readPrefix, type Source } from "./source";
 import { isZipName, openZip } from "./zip";
 
@@ -13,6 +14,8 @@ export interface Series {
   id: string;
   /** A multiframe file (XA run, US loop) is an entry of its own: biplane A / B share one Series Instance UID. */
   multiframe: boolean;
+  /** Pictures (JPG / PNG run exported from a console, dicom/images.ts): one file per frame, no DICOM header. */
+  images?: boolean;
   instances: Instance[];
   description: string;
   thumb: HTMLCanvasElement | null;
@@ -70,8 +73,10 @@ async function headerOf(src: Source): Promise<Header | null> {
 }
 
 /** Read the headers (8 at a time) and group the images into series, sorted like the desktop app. */
-export async function scan(sources: Source[], progress?: Progress, cancelled = () => false): Promise<Series[]> {
+export async function scan(all: Source[], progress?: Progress, cancelled = () => false): Promise<Series[]> {
   const series = new Map<string, Series>();
+  const pictures = all.filter((s) => isPictureName(s.name));
+  const sources = all.filter((s) => !isPictureName(s.name));
   let done = 0;
   let next = 0;
   const work = async () => {
@@ -93,7 +98,9 @@ export async function scan(sources: Source[], progress?: Progress, cancelled = (
     }
   };
   await Promise.all(Array.from({ length: 8 }, work));
-  return [...series.values()].sort((a, b) => {
+  // pictures: exported runs (Seq / Ser / Img names) always, other pictures only when there is no DICOM image
+  const pics = pictures.length && !cancelled() ? await pictureSeries(pictures, series.size === 0, progress) : [];
+  return [...series.values(), ...pics].sort((a, b) => {
     const ha = firstHeader(a), hb = firstHeader(b);
     return ha.studyDate.localeCompare(hb.studyDate) || ha.seriesNumber - hb.seriesNumber
       || minInstance(a) - minInstance(b);

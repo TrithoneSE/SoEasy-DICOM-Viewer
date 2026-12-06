@@ -2,7 +2,8 @@
 
 Without a folder: pixel decoders, VTK off-screen volume rendering (pixels drawn), archive extraction, every GUI
 module. With a folder of sample studies (the repository's `samples`): the same windows a user opens — series
-scan and load, 2D, MPR, 3D VR, DSA on a synthetic run, DTI tensor fit and tractography, a snapshot movie (GIF).
+scan and load, 2D, MPR, 3D VR, DSA on a synthetic run, DTI tensor fit and tractography, a snapshot movie (GIF),
+video export (MP4 through Windows Media Foundation, GIF).
 Each line of the report is OK or FAILED; the build script refuses a build with a FAILED line.
 """
 
@@ -193,6 +194,25 @@ def _with_data(rep, data, tmp, app):
             raise RuntimeError(f"unexpected subtraction (vessel {sub[100, 90]}, median {np.median(sub)})")
         return f"{v.shape[0]} frames, frame time {v.frame_time:.0f} ms"
     rep.step("DSA on a compressed XA run", dsa)
+
+    def video_export():
+        from . import video
+        frames = [np.full((64, 96, 3), 40 * k, np.uint8) for k in range(5)]
+        out = []
+        for ext, writer in ((".mp4", video.Mp4Writer), (".gif", video.GifWriter)):
+            if ext == ".mp4" and not video.mp4_available():
+                out.append("MP4 not available (no Media Foundation)")
+                continue
+            path = os.path.join(tmp, "video" + ext)
+            wr = writer(path, 96, 64, 10)
+            for f in frames:
+                wr.write(f)
+            wr.close()
+            if os.path.getsize(path) < 200:
+                raise RuntimeError(f"{ext} not written")
+            out.append(f"{ext} {os.path.getsize(path)} bytes")
+        return ", ".join(out)
+    rep.step("video export", video_export)
 
     def dti():
         dwi_dir = os.path.join(data, "mri")

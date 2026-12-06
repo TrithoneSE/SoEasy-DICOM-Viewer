@@ -40,7 +40,7 @@
 
 - [Highlights](#highlights)
 - [Screenshots](#screenshots)
-- [What's new in 1.0.5](#whats-new-in-105)
+- [What's new in 1.0.6](#whats-new-in-106)
 - [Download and install](#download-and-install)
 - [Web version](#web-version)
 - [System requirements](#system-requirements)
@@ -114,21 +114,23 @@ All images below come from real clinical studies shown in the viewer's anonymous
 | <img src="docs/media/3d-venography.png" height="420" alt="CT venography from above: sinuses and cortical veins in blue inside a faint skull"> | <img src="docs/media/collage.png" height="420" alt="Collage of a head CT: 25 axial slices every 5 mm in one image, patient shown as Anonymous"> |
 | **CT venography** — the same study from above: superior sagittal sinus, cortical and deep veins, no arteries. | **Collage** — a head CT as one 5 × 5 image, one slice every 5 mm, in the anonymous display mode. |
 
-## What's new in 1.0.5
+## What's new in 1.0.6
 
-- **Bone lock from the plain scan**: on a study with a pre-contrast scan, bone is what was bone before contrast, voxel
-  by voxel; a scan the patient moved in is lined up slab by slab (40 mm, up to 4 mm). An aneurysm and its ICA lying on
-  the clinoid keep their edge, and a child's thin facial bones, spine and ribs stay white. The 3D panel says which
-  source was used (plain scan, CTA rule, newborn skull or threshold).
-- **Newborn skull**: skull plates under 500 HU are found by their shape and coloured as bone from 150 HU; fontanelles
-  and sutures stay open instead of the whole skull turning red.
-- **Arteries and veins on one contrast series**: the vessel atlas plants seeds (sinuses, thick veins, ICA / M1 /
-  basilar) and two trees grow through the vessels, so a sinus stays blue along its length and the jugular follows the
-  sigmoid sinus (84 → 88 % of vessel voxels right on 6 real CTAs).
-- **CT venography shows veins only**: arteries found by both phases or by the atlas are hidden.
-- **Web**: the bone area is made in a background worker before the first 3D frame, so 3D opens with the bone lock on in
-  one step; on an iPhone the plain scan is read for the bone area and released after, and a CTA's other phase is not
-  read (it ran out of memory).
+- **Videos of DSA runs**: *Video* (Ctrl+Shift+E, also in the cine bar and the DSA menu) writes the frames of a run as
+  an MP4 (H.264, plays in PowerPoint, phones and browsers) or an animated GIF, as shown: window, DSA subtraction,
+  colour map. **Videos of all runs** (Ctrl+Alt+E) writes one video per run of the study in one go — subtracted,
+  original or both; runs the console subtracted already are written as they are. On the web the videos come in one
+  .zip.
+- **DSA runs exported as pictures** (`…Seq10.Ser5.Img30.jpg` from the angiography console, in a folder or a .zip) open
+  as runs: one entry per sequence, planes A / B, patient and study from the file name, subtraction with the right
+  polarity; they play at 10 frames/s (pictures carry no frame time).
+- **Enhanced MR (multiframe)** keeps its pixel spacing, slice order and orientation from the per-frame data: a
+  TOF / MPRAGE volume no longer looks squashed in 3D, and sagittal / coronal acquisitions are placed correctly.
+- **Version shown everywhere** (title bar, status bar, start screen, *Help → About* with *Copy version*; on the web
+  the start screen, toolbar and About) — quote it when reporting a problem.
+- **Updates**: the desktop program tells you when a newer release is on GitHub and, for the installed version,
+  downloads the installer, checks its SHA-256 and installs it silently (*Help → Check for updates*). The web
+  version opens the newest version whenever it is online and the copy on the device when offline.
 
 ## Download and install
 
@@ -143,6 +145,9 @@ Download the latest version from the [**Releases**](../../releases) page:
 The installer is not code-signed yet, so Windows SmartScreen may show *Windows protected your PC*: choose
 *More info → Run anyway*. Colour presets and settings are kept in `%APPDATA%\DicomColorViewer` and survive updates
 and uninstalling.
+
+From 1.0.6 on, the installed program checks for a newer release when it starts and offers to install it
+(*Help → Check for updates*; switch the check off there). The portable version shows the release page instead.
 
 ## Web version
 
@@ -392,8 +397,11 @@ slower (the 3D view then uses half resolution for large volumes). The Start-menu
 
 ## Privacy
 
-- Everything runs on your computer. The viewer makes no network connections and sends no data or statistics
-  anywhere.
+- Everything runs on your computer. The viewer sends no images, personal data or statistics anywhere.
+- The one network request: at start, the installed / portable program asks GitHub which release is the newest (the
+  request carries only the program's version). *Help → Check for updates at start* switches it off. An update is
+  downloaded only when you choose *Download and install*; the installer is checked against the release's
+  SHA256SUMS.txt before it runs.
 - Archives are unpacked into a temporary folder that is deleted when the viewer closes.
 - *View → Hide patient identity* (Ctrl+Shift+H) replaces names, birth dates and study dates with "Anonymous" in the
   image overlay, window titles, series list and tooltips. The DICOM files themselves are never modified.

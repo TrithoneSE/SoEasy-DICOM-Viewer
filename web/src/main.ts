@@ -8,6 +8,7 @@ import { fmtMl } from "./seg/segment";
 import { SegmentPanel } from "./seg/panel";
 import { Layer, Segments, type Segment } from "./seg/segments";
 import { openCollage } from "./view/collage";
+import { openAllVideosExport, openVideoExport } from "./video";
 import { KINDS, MPRModel, mprHooks, PlaneSource, SLABS, TITLES } from "./view/mpr";
 import { Linker } from "./view/linked";
 import { CurveEditor } from "./vr/editor";
@@ -218,6 +219,8 @@ button("vr", "3D", "3D volume rendering with colour curves, bone lock, MIP", (b)
 });
 button("collage", "Collage", "Collage: this series on one 5 × 5 / 4 × 4 / 4 × 3 image, one slice every 5 mm (Ctrl+G)", () => openCollage(vp, toast, IOS, segs),
   (b) => (b.disabled = mode !== "2d" || vp.count() < 2));
+button("video", "Video", "Export video: the frames of this series as an MP4 (as shown: window, DSA) (Ctrl+Shift+E); all runs at once: Ctrl+Alt+E",
+  () => openVideoExport(vp, toast, IOS, openAllVideos), (b) => (b.disabled = mode !== "2d" || vp.count() < 2));
 button("dsa", "DSA", "Digital subtraction (XA runs): on / off, mask, pixel-shift", (b) => {
   const on = !!vp.dsa;
   showMenu(b, [
@@ -227,6 +230,9 @@ button("dsa", "DSA", "Digital subtraction (XA runs): on / off, mask, pixel-shift
     null,
     [`${vp.tool === "dsaShift" ? "✓ " : ""}Manual pixel-shift (drag the mask)`, () => dsaTool("dsaShift"), "⇧ arrows"],
     [`${vp.tool === "dsaAuto" ? "✓ " : ""}Auto pixel-shift (tap in the yellow square)`, () => dsaTool("dsaAuto"), "Ctrl+M"],
+    null,
+    ["Export video (MP4)…", () => openVideoExport(vp, toast, IOS, openAllVideos), "Ctrl+Shift+E"],
+    ["Export videos of all runs (.zip)…", () => openAllVideos(), "Ctrl+Alt+E"],
   ]);
 }, (b) => {
   b.disabled = mode !== "2d" || !vp.dsaAvailable();
@@ -380,7 +386,7 @@ function renderSeriesList() {
       meta.innerHTML = "<b></b><span></span>";
       meta.querySelector("b")!.textContent = s.description || `Series ${h.seriesNumber}`;
       const n = seriesCount(s);
-      meta.querySelector("span")!.textContent = `${h.modality} · ${n} ${s.multiframe ? "frames" : n === 1 ? "image" : "images"}`;
+      meta.querySelector("span")!.textContent = `${h.modality} · ${n} ${s.multiframe || s.images ? "frames" : n === 1 ? "image" : "images"}`;
       it.append(th, meta);
       it.addEventListener("click", () => {
         show(s);
@@ -490,9 +496,20 @@ async function show(s: Series, view = vp2d) {
   }
   if (view === vp2d && mode !== "2d") setMode("2d");
   view.setVolume(r.vol, r.first);
-  if (r.vol.multiframe && r.vol.frameTimeMs) view.playCine();      // a run plays on opening
+  if (r.vol.run && r.vol.frameTimeMs) view.playCine();      // a run plays on opening
   linker.changed(view);
   refresh();
+}
+
+/** Videos of every run of the loaded studies (one .zip). Runs not open yet are opened for the export only. */
+function openAllVideos(): void {
+  vp.stopCine();
+  openAllVideosExport(state.series, async (s) => {
+    const have = state.volumes.get(s);
+    if (have) return { vol: have, release: () => undefined };
+    const r = await openSeries(s);
+    return { vol: r.vol, release: () => r.vol.dispose() };
+  }, toast, IOS);
 }
 
 async function load(s: Series): Promise<{ vol: Volume; first: number } | null> {
@@ -521,7 +538,7 @@ async function load(s: Series): Promise<{ vol: Volume; first: number } | null> {
       toast(`Could not open this series: ${(e as Error).message ?? e}`);
       return null;
     }
-  } else first = vol.multiframe ? 0 : Math.floor(vol.n / 2);
+  } else first = vol.run ? 0 : Math.floor(vol.n / 2);
   state.used = [...state.used.filter((x) => x !== s), s];
   return { vol, first };
 }
@@ -715,7 +732,7 @@ function currentVolume(): Volume | null {
 
 function mprAvailable(): boolean {
   const v = currentVolume();
-  return !!v && !v.rgb && v.n >= 3 && !(v.multiframe && v.frameTimeMs);   // a stack, not a run / loop
+  return !!v && !v.rgb && v.n >= 3 && !(v.run && v.frameTimeMs);   // a stack, not a run / loop
 }
 
 function setActive(v: Viewport) {
@@ -1413,6 +1430,10 @@ window.addEventListener("keydown", (e) => {
   let used = true;
   if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === "g") {
     if (mode === "2d" && vp.count() >= 2) openCollage(vp, toast, IOS, segs);
+  } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && k.toLowerCase() === "e") {
+    if (mode === "2d" && vp.count() >= 2) openVideoExport(vp, toast, IOS, openAllVideos);
+  } else if ((e.ctrlKey || e.metaKey) && e.altKey && e.code === "KeyE") {
+    openAllVideos();
   } else if (k === "/" && !e.shiftKey) vp.setDsa(!vp.dsa);
   else if (k === "?" && (e.ctrlKey || e.metaKey)) vp.dsaReset();
   else if (k === "?") vp.dsaMaskCurrent();
@@ -1443,12 +1464,25 @@ window.addEventListener("keydown", (e) => {
 });
 
 // ================================================================== about
+// ================================================================== version
+const VERSION_TEXT = `Version ${__APP_VERSION__} · build ${__APP_BUILD__}`;
+function showVersion() {
+  $("w-version").textContent = VERSION_TEXT + (navigator.onLine ? "" : " · offline copy");
+  $("brand-version").textContent = `v${__APP_VERSION__}`;
+  $("brand-version").title = VERSION_TEXT;
+}
+showVersion();
+window.addEventListener("online", showVersion);
+window.addEventListener("offline", showVersion);
+
 function showAbout() {
   const d = $<HTMLDialogElement>("about");
   const mem = performance as Performance & { memory?: { usedJSHeapSize: number } };
   const mb = (b: number) => `${(b / 1e6).toFixed(0)} MB`;
   d.innerHTML = `
     <h2>SoEasy DICOM Viewer — web</h2>
+    <p class="version-line"><b>${VERSION_TEXT}</b>${navigator.onLine ? "" : " · offline copy"}
+      <button id="about-copy" type="button" class="secondary">Copy version</button></p>
     <p class="disclaimer">Personal visualisation aid — <b>not a certified diagnostic device</b>.</p>
     <p>All DICOM processing runs in this browser. Images are never uploaded; the app sends no analytics and works
     offline once installed (Share → Add to Home Screen on iPad / iPhone).</p>
@@ -1462,13 +1496,24 @@ function showAbout() {
     <h3>Seed</h3>
     <p>Seed (or Ctrl + click): tap inside a lesion. The segment shows in 2D, MPR and 3D with its volume; the two handles of
     the histogram change what enters it. Press Seed again to edit it. 3D shows up to ${MAX_SEGMENTS_3D} segments.</p>
+    <h3>Video</h3>
+    <p>Video (Ctrl+Shift+E): the frames of the active series as an MP4 (H.264) video, as shown (window, DSA subtraction), for PowerPoint, phones and browsers. Runs exported as pictures (…Seq10.Ser5.Img30.jpg, in a folder or a .zip) open as runs, one per Seq (A / B planes); a picture has no frame time, so they play at 10 frames/s.</p>
+    <p>All runs (Ctrl+Alt+E, or "All runs…" in the Video window): one video per run of the study, saved together in a .zip — subtracted (DSA), original, or both. Runs the console already subtracted, colour runs and runs of 2 images are written as they are.</p>
     <h3>Collage</h3>
     <p>Collage (Ctrl+G): the active series on one image, one slice every 5 mm, centred; the slider moves the run. A stack can be shown as axial, coronal or sagittal (reformatted).</p>
     <h3>Keys</h3>
     <p>↑ ↓ / wheel: images · Space: cine · W M Z S L E C: W/L, pan, zoom, scroll, length, ellipse, locate · Shift+A: angle · Shift+C: Cobb · 1–9: presets · A: auto
     window · I: invert · /: DSA on/off · ?: displayed image as mask · Ctrl+?: reset mask · Shift (+Ctrl) + arrows:
     move the mask 1 (0.1) px · Shift+M: pixel-shift tool · Ctrl+M: auto pixel-shift · Delete: measurement</p>
+    <h3>Updates</h3>
+    <p>With an internet connection the newest version opens by itself; without one, the copy kept on this device
+    (the last version that was opened online). A new version found while the app is open is used from the next start
+    — at once when no study is open.</p>
     <form method="dialog"><button class="big">Close</button></form>`;
+  d.querySelector("#about-copy")?.addEventListener("click", () => {
+    const text = `SoEasy DICOM Viewer web ${__APP_VERSION__} (build ${__APP_BUILD__}) — ${navigator.userAgent}`;
+    navigator.clipboard?.writeText(text).then(() => toast("Version copied"), () => toast(text, 8000));
+  });
   d.showModal();
 }
 
@@ -1477,8 +1522,30 @@ refresh();
 void loadVesselAtlas();
 
 // ================================================================== offline (service worker, production only)
+// Online the page comes from the network, so this is already the newest version; sw.js then keeps it for offline
+// use. A version published while the app stays open is looked for every hour: with no study open the page reloads
+// into it at once, else it opens at the next start.
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js").catch(() => undefined);
+  navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then((reg) => {
+    const hadController = !!navigator.serviceWorker.controller;
+    reg.addEventListener("updatefound", () => {
+      const sw = reg.installing;
+      sw?.addEventListener("statechange", async () => {
+        if (sw.state !== "activated" || !hadController) return;
+        let next = "";
+        try {
+          const v = await (await fetch("./version.json", { cache: "no-store" })).json();
+          next = `${v.version} (build ${v.build})`;
+          if (v.version === __APP_VERSION__ && v.build === __APP_BUILD__) return;     // only the offline copy changed
+        } catch {
+          return;
+        }
+        if (!state.series.length) location.reload();
+        else toast(`Version ${next} is ready — it opens the next time you start the app`, 8000);
+      });
+    });
+    setInterval(() => reg.update().catch(() => undefined), 60 * 60 * 1000);
+  }).catch(() => undefined);
 }
 
 // ================================================================== dev: test data and a handle for automated checks

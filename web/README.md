@@ -17,6 +17,9 @@ All DICOM processing runs in the browser. There is no server code, no upload and
   any other origin, and the only same-origin requests are for the app's own files;
 - the service worker caches **only the app's files** (`dist/sw.js` lists them); opened images are never stored —
   they live in memory while the tab is open and are gone when it closes;
+- online, the page is loaded from the network first (so the newest version opens at once) and the cached copy is
+  used offline or when the network does not answer within 3.5 s; a new version is cached whole in the background.
+  The version and build (commit · date) are on the start screen, in the toolbar and in About (*Copy version*);
 - files are read where they are (a `File` from the picker, or entries inside a `.zip`, read lazily).
 
 ## Features
