@@ -12,8 +12,9 @@ import { cutVoxels, fillLasso } from "./cut";
 import { pickSurface } from "./pick";
 import { fmtLen } from "../view/measure";
 import { contentBox, VolumeRenderer, type Box, type SegmentMask } from "./renderer";
-import { boneCurveFrom, buildTable, builtinPresets, copyTF, fitBoneCurves, fitVesselCurves, genericPreset, isVenography, RIM_GRAD_MAX, unchangedBuiltin, usesVeins,
-  type TransferFunction } from "./tf";
+import { boneCurveFrom, buildTable, builtinPresets, copyTF, fitBoneCurves, fitVesselCurves, genericPreset, isVenography, mrPresets, RIM_GRAD_MAX,
+  unchangedBuiltin, usesVeins, type TransferFunction } from "./tf";
+import { defaultPresetName, fitMR, mrLevels, sequenceKind, vesselBits, type MRKind, type MRLevels } from "./mr";
 import { cavity, cavityGrid, MATCH_MIN, plainFor, plainOnVol, thinPlates, thinSkull, venoMasks, type Motion, type VenoMasks } from "./venography";
 
 // ------------------------------------------------------------------ 4×4 matrices (column-major, as WebGL wants)
@@ -288,6 +289,12 @@ export class VRView {
   private fitPending = false;
   /** The arteries / veins preset was chosen by open() (venous series), not by the user: the next series starts afresh. */
   private autoVeins = false;
+  /** An MR's kind, levels and vessels (mr.ts), once per series; `bits` when a preset with mr_clean needed them. */
+  private mrOf: { vol: Volume; kind: MRKind; lv: MRLevels; bits: Uint32Array | null } | null = null;
+  /** The MR preset was chosen by open() (the series' kind), not by the user: the next series starts afresh. */
+  private autoMr = false;
+  /** The built-in MR preset the user chose (in MR units): another MR series gets it on its own values. */
+  private mrChosen: TransferFunction | null = null;
   /** The arterial core in use, for the panel (null = no vein layer). */
   /** One series: ml of dural sinus the tracing found (null: two phases, or no vein layer). */
   get sinusMl(): number | null {
@@ -387,9 +394,17 @@ export class VRView {
     this.lo = this.ct ? Math.max(lo, CT_FLOOR) : lo;
     this.hi = Math.max(hi, this.lo + 1);
     this.window = vol.ww && vol.wl !== null ? [vol.wl - vol.ww / 2, vol.wl + vol.ww / 2] : [this.lo, this.hi];
-    if (!this.tf || this.tfCt !== this.ct || this.autoVeins) {   // CT: the vessels + bone preset; MR / other: one curve
-      this.tf = copyTF(this.ct ? builtinPresets()[1] : genericPreset(this.lo, this.hi));
+    // arteries + veins of two series (mr.ts fuse) always on their own preset
+    const fused = vol.modality === "MR" && this.mr(vol).kind === "fused";
+    if (!this.tf || this.tfCt !== this.ct || this.autoVeins || this.autoMr || fused) {
+      // CT: the vessels + bone preset; MR: the preset of its kind (TOF arteries, phase-contrast veins, the head's surface), on
+      // its own values; other: one curve
+      const mr = vol.modality === "MR" ? this.mrDefault(vol) : null;
+      this.tf = mr ?? copyTF(this.ct ? builtinPresets()[1] : genericPreset(this.lo, this.hi));
+      this.autoMr = mr !== null;
       this.tfCt = this.ct;
+    } else if (vol.modality === "MR" && this.mrChosen) {
+      this.tf = this.fitMRPreset(this.mrChosen, vol);       // fitted to the series it was chosen on: again on this one
     }
     // The preset 3D opens on, only from the CT default (dcv/main_window.py _default_vein_preset): the venous series of a
     // CTA with its arterial series: arteries / veins; one venous or delayed series with contrast in the head, or a
@@ -654,6 +669,15 @@ export class VRView {
    *  changed. */
   private syncVessels(): boolean {
     const vol = this.vol!;
+    // an MR preset with mr_clean: above its floor only the vessels (mr.ts); none found hides nothing
+    const beforeMr = this.renderer.mr;
+    if (!this.ct && vol.modality === "MR" && this.tf.mr_clean) {
+      const m = this.mr(vol, true);
+      const any = m.bits!.some((w) => w !== 0);
+      const same = beforeMr && beforeMr.bits === m.bits;
+      this.renderer.mr = !any ? null : same ? beforeMr : { bits: m.bits!, floor: m.lv.floor, hide: Math.ceil(m.lv.floor) - 1 };
+    } else this.renderer.mr = null;
+    const mrChanged = beforeMr !== this.renderer.mr;
     const want = this.ct && usesVeins(this.tf);
     const veno = want && isVenography(this.tf);
     const before = this.renderer.vessels, beforeVeno = this.renderer.veno;
@@ -664,7 +688,7 @@ export class VRView {
       // bone (dcv/segment.py; a CTA's face and orbits came out red)
       const beforeHard = this.renderer.hard;
       this.renderer.hard = this.phases && this.boneOn && this.ct ? { arteries: this.phaseArteriesWide(), hu: this.boneHu } : null;
-      return before !== null || beforeVeno !== null || beforeHard !== this.renderer.hard;
+      return mrChanged || before !== null || beforeVeno !== null || beforeHard !== this.renderer.hard;
     }
     if (veno) {
       this.renderer.vessels = null;
@@ -1050,8 +1074,46 @@ export class VRView {
     return new Promise((res) => out.toBlob(res, "image/png"));
   }
 
+  /** The presets this series lists: an MR its MR presets and the generic curve (the CT ones are in HU), else the CT ones. */
+  presets(): TransferFunction[] {
+    return this.vol?.modality === "MR" ? [...mrPresets(this.mrKind), genericPreset(this.lo, this.hi)] : builtinPresets();
+  }
+
+  /** mr.ts kind and levels of an MR series (once), and its vessels when `vessels`. */
+  private mr(vol: Volume, vessels = false): { kind: MRKind; lv: MRLevels; bits: Uint32Array | null } {
+    if (this.mrOf?.vol !== vol) {
+      const kind = sequenceKind(vol.description, vol.imageType ?? []);
+      this.mrOf = { vol, kind, lv: mrLevels(vol.data, [vol.cols, vol.rows, vol.n], kind), bits: null };
+    }
+    const m = this.mrOf;
+    if (vessels && !m.bits) m.bits = vesselBits(vol.data, [vol.cols, vol.rows, vol.n], vol.spacing, m.lv, m.kind);
+    return m;
+  }
+
+  /** An MR preset (mr_units) on this series' values: the vessels first when it shows only them (their level comes from
+   *  them). Other presets as they are. */
+  fitMRPreset(tf: TransferFunction, vol: Volume | null = this.vol): TransferFunction {
+    if (!tf.mr_units || !vol || vol.modality !== "MR") return copyTF(tf);
+    return fitMR(tf, this.mr(vol, !!tf.mr_clean).lv);
+  }
+
+  /** The fitted MR preset 3D opens on for this series' kind, or null (the generic curve). */
+  private mrDefault(vol: Volume): TransferFunction | null {
+    const name = defaultPresetName(this.mr(vol).kind);
+    const tf = name ? mrPresets(this.mr(vol).kind).find((p) => p.name === name) : undefined;
+    return tf ? this.fitMRPreset(tf, vol) : null;
+  }
+
+  /** The MR kind of the open series (null: no MR). */
+  get mrKind(): MRKind | null {
+    return this.vol?.modality === "MR" ? this.mr(this.vol).kind : null;
+  }
+
   /** `builtin`: a built-in arteries / veins preset on one contrast series has its curves fitted to the scan. */
   setPreset(tf: TransferFunction, builtin = false): void {
+    this.mrChosen = tf.mr_units ? copyTF(tf) : null;
+    if (tf.mr_units) tf = this.fitMRPreset(tf);
+    this.autoMr = false;
     const from = this.boneSource ? boneCurveFrom(this.boneSource) : null;
     this.tf = builtin && this.boneLock && from !== null ? fitBoneCurves(tf, from) : copyTF(tf);
     this.autoVeins = false;

@@ -38,6 +38,10 @@ export interface TransferFunction {
   /** The "vein" curves colour the inside of the skull (brain and its vessels) instead of separated veins
    *  (venography.ts). */
   venography?: boolean;
+  /** MR presets (mrPresets): points in MR units (mr.ts), put on each series' own values by fitMR. */
+  mr_units?: boolean;
+  /** Above the series' vessel floor only its vessels show (mr.ts vesselBits): the fat and noise of an MR angiography. */
+  mr_clean?: boolean;
 }
 
 /** Gradient axis of the 2D table: 0..RIM_GRAD_MAX HU (dcv/volume_view.py). */
@@ -74,6 +78,8 @@ export function fromDict(d: Record<string, unknown>): TransferFunction {
     specular_power: num(d.specular_power, 15), edge_threshold: num(d.edge_threshold, 60),
     background: (Array.isArray(d.background) ? (d.background as number[]).slice(0, 3) : [0, 0, 0]) as RGB,
     ...(d.venography ? { venography: true } : {}),
+    ...(d.mr_units ? { mr_units: true } : {}),
+    ...(d.mr_clean ? { mr_clean: true } : {}),
   });
 }
 
@@ -133,6 +139,40 @@ export function builtinPresets(): TransferFunction[] {
       curve("Skin", [[-600, 0, SCALP], [-400, 0.03, SCALP], [-200, 0.03, SCALP], [-120, 0.0, SCALP]]),
       curve("Bone", [[300, 0, BONE_FAINT], [600, 0.02, BONE_FAINT], [1200, 0.035, BONE_FAINT], [3000, 0.05, BONE_FAINT]]),
     ], { venography: true }),
+  ];
+}
+
+const SKIN_MR: RGB = [215, 150, 115], SKIN_MR_HI: RGB = [245, 205, 170], ENHANCE: RGB = [230, 120, 40], ENHANCE_HI: RGB = [255, 215, 120];
+
+/** Arteries of a TOF and veins of a phase contrast on one grid (mr.ts fuse): arteries stored as +100 × their MR units,
+ *  veins as -100 ×, so the curves sit at fixed values (dcv/tf_model.py fused_preset). */
+export function fusedPreset(): TransferFunction {
+  return makeTF("MR Arteries (TOF) + Veins (phase contrast)", [
+    curve("Veins", [[-650, 0.9, VENO_HI], [-400, 0.85, VENO_HI], [-300, 0.65, VENO_HI], [-250, 0.3, VENO], [-200, 0, VENO]], false,
+      "normal"),
+    curve("Arteries", [[200, 0, RED], [250, 0.3, RED], [300, 0.6, RED_HI], [400, 0.8, RED_HI], [650, 0.85, RED_HI]]),
+  ]);
+}
+
+/** MR presets of the desktop app (dcv/tf_model.py mr_presets), in MR units (mr.ts: 0 background, 1 tissue, 2 vessel floor,
+ *  3 vessel level, 4 brightest vessels); put on the series' own values when chosen (mr.ts fitMR). kind "fused" (arteries +
+ *  veins of two series): its own preset. */
+export function mrPresets(kind: string | null = null): TransferFunction[] {
+  if (kind === "fused") return [fusedPreset()];
+  return [
+    makeTF("MR Angio (TOF) - Arteries", [
+      curve("Arteries", [[2, 0, RED], [2.5, 0.3, RED], [3, 0.6, RED_HI], [4, 0.8, RED_HI], [6, 0.85, RED_HI]]),
+    ], { mr_units: true, mr_clean: true }),
+    makeTF("MR Venography (phase contrast) - Veins", [
+      curve("Veins", [[2, 0, VENO], [2.5, 0.3, VENO], [3, 0.65, VENO_HI], [4, 0.85, VENO_HI], [6, 0.9, VENO_HI]], false, "normal"),
+    ], { mr_units: true, mr_clean: true }),
+    // no clean-up: what a T1 shows bright besides vessels (fat) is no speck
+    makeTF("MR T1 + contrast - Vessels / enhancement", [
+      curve("Enhancing", [[2, 0, ENHANCE], [2.5, 0.25, ENHANCE], [3, 0.55, ENHANCE_HI], [4, 0.75, ENHANCE_HI], [6, 0.8, ENHANCE_HI]]),
+    ], { mr_units: true }),
+    makeTF("MR - Head surface", [
+      curve("Skin", [[0.3, 0, SKIN_MR], [0.6, 0.3, SKIN_MR], [1, 0.6, SKIN_MR_HI], [6, 0.75, SKIN_MR_HI]]),
+    ], { mr_units: true }),
   ];
 }
 

@@ -80,6 +80,9 @@ class VRWindow(QMainWindow):
     def __init__(self, state, parent=None):
         super().__init__(parent)
         self.state = state
+        # MR: entries the main window adds to the preset list (arteries + veins of two series, each one alone):
+        # combine(state) -> [(label, action)]
+        self.combine = None
         v = state.vol
         self.update_title()
         self.resize(1500, 900)
@@ -529,8 +532,12 @@ class VRWindow(QMainWindow):
         row = QHBoxLayout()
         row.addWidget(QLabel("Opacity:"))
         self.seg_opacity = self._slider(5, 100, 100, self._seg_opacity_changed)
-        self.seg_opacity.setToolTip("Opacity of the selected segment")
+        self.seg_opacity.setToolTip("Opacity of the selected segment: click it in the list first\n"
+                                    "(e.g. the cortex up to make it solid, down to see inside)")
         row.addWidget(self.seg_opacity)
+        self.seg_opacity_lbl = QLabel("100 %")
+        self.seg_opacity_lbl.setMinimumWidth(40)
+        row.addWidget(self.seg_opacity_lbl)
         bv.addLayout(row)
         v.addWidget(box, 1)
         return w
@@ -663,7 +670,8 @@ class VRWindow(QMainWindow):
         veins = composite and any(c.layer == "vein" for c in self.state.tf.curves)
         st = self.state
         venography = veins and st.vol.modality == "CT" and getattr(st.tf, "venography", False)
-        if want != st.encode_bone or veins != st.encode_veins or st.render_data is None                 or venography != st.veno_built:
+        if (want != st.encode_bone or veins != st.encode_veins or st.render_data is None
+                or venography != st.veno_built or st.mr_clean_on != st.mr_clean_built):
             st.encode_bone = want
             st.encode_veins = veins
             own = self._busy is None and self.isVisible()
@@ -995,20 +1003,43 @@ class VRWindow(QMainWindow):
     # ------------------------------------------------------------ presets
     def _load_preset_list(self, select_path=None):
         self.preset_combo.clear()
-        for tf in tf_model.builtin_presets():
+        mr = self.state.vol.modality == "MR"
+        # an MR lists the MR presets (each put on the series' own values when chosen) and the generic curve; the CT ones
+        # are in HU and mean nothing on it
+        for tf in (tf_model.mr_presets(self.state.mr_kind) + [tf_model.generic_preset(*self.state.vol.value_range)] if mr
+                   else tf_model.builtin_presets()):
             self.preset_combo.addItem("★ " + tf.name, ("builtin", tf))
         for path, tf in tf_model.list_user_presets():
             self.preset_combo.addItem(tf.name, ("user", path))
+        entries = self.combine(self.state) if self.combine is not None else []
+        if entries:
+            self.preset_combo.insertSeparator(self.preset_combo.count())
+            for label, action in entries:
+                self.preset_combo.addItem(label, ("combine", action))
         self.preset_combo.setCurrentIndex(-1)
         for i in range(self.preset_combo.count()):
-            kind, val = self.preset_combo.itemData(i)
+            kind, val = self.preset_combo.itemData(i) or (None, None)     # (None: the separator)
             if (select_path and val == select_path) or (not select_path and kind == "builtin"
                                                          and val.name == self.state.tf.name):
                 self.preset_combo.setCurrentIndex(i)
 
     def _on_preset_selected(self, idx):
-        kind, val = self.preset_combo.itemData(idx)
+        data = self.preset_combo.itemData(idx)
+        if not data:
+            return
+        kind, val = data
+        if kind == "combine":
+            self._load_preset_list()          # the preset in use stays shown; the combined view opens in its own window
+            val()
+            return
         st = self.state
+        if kind == "builtin" and getattr(val, "mr_units", False):
+            self._busy = BusyDialog(self, "MR preset")
+            try:
+                val = self._busy.run("Finding this MR's vessels and levels...", st.fit_mr_preset, val)
+            finally:
+                self._busy.close()
+                self._busy = None
         if kind == "builtin":
             val = st.fit_bone_curves(val)      # bone from the plain scan: thin bone shows too
         veins =st.vol.modality == "CT" and any(c.layer == "vein" for c in val.curves) if kind == "builtin" else False
@@ -1255,8 +1286,7 @@ class VRWindow(QMainWindow):
         self.seg_list.blockSignals(True)
         self.seg_list.clear()
         for seg in st.segments:
-            rng = f"  ({seg.range[0]:.0f}…{seg.range[1]:.0f})" if seg.range else ""
-            it = QListWidgetItem(_swatch(seg.color), f"{seg.name} — {seg.volume_ml:.2f} ml{rng}")
+            it = QListWidgetItem(_swatch(seg.color), self._seg_text(seg))
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if seg.visible else Qt.Unchecked)
             it.setData(Qt.UserRole, seg)
@@ -1275,8 +1305,9 @@ class VRWindow(QMainWindow):
         self.seed_range.set_segment(self.state.vol.data, self.state.vol.spacing, self.state.active_segment)
         if self.state.active_segment:
             self.seg_opacity.blockSignals(True)
-            self.seg_opacity.setValue(int(self.state.active_segment.opacity * 100))
+            self.seg_opacity.setValue(round(self.state.active_segment.opacity * 100))
             self.seg_opacity.blockSignals(False)
+            self.seg_opacity_lbl.setText(f"{self.seg_opacity.value()} %")
 
     def _on_seg_item_changed(self, it):
         it.data(Qt.UserRole).visible = it.checkState() == Qt.Checked
@@ -1313,10 +1344,20 @@ class VRWindow(QMainWindow):
         if path:
             self.vr.export_segment_stl(seg, path)
 
+    @staticmethod
+    def _seg_text(seg):
+        rng = f"  ({seg.range[0]:.0f}…{seg.range[1]:.0f})" if seg.range else ""
+        see = f"  · {round(seg.opacity * 100)} %" if seg.opacity < 1 else ""
+        return f"{seg.name} — {seg.volume_ml:.2f} ml{rng}{see}"
+
     def _seg_opacity_changed(self, val):
-        _, seg = self._current_seg()
+        self.seg_opacity_lbl.setText(f"{val} %")
+        it, seg = self._current_seg()
         if seg:
             seg.opacity = val / 100
+            self.seg_list.blockSignals(True)
+            it.setText(self._seg_text(seg))
+            self.seg_list.blockSignals(False)
             self.vr.sync_segments()
 
     def closeEvent(self, e):

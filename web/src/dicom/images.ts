@@ -63,7 +63,7 @@ function pictureHeader(o: { rows: number; cols: number; patient: string; study: 
     imageType: [], rows: o.rows, cols: o.cols, frames: 1, samples: 1, photometric: "MONOCHROME2", bitsAllocated: 8,
     bitsStored: 8, pixelRep: 0, planarConfig: 0, slope: 1, intercept: 0, ww: 255, wl: 127.5, spacing: null,
     spacingSource: null, sliceThickness: null, spacingBetweenSlices: null, iop: null, ipp: null,
-    frameTimeMs: o.frames > 1 ? ASSUMED_FRAME_MS : null,
+    framePositions: null, frameTimeMs: o.frames > 1 ? ASSUMED_FRAME_MS : null,
     dsa: { mask: null, shift: [0, 0], log: false, recommended: false, negate: true },
   };
 }

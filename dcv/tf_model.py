@@ -93,6 +93,10 @@ class TransferFunction:
     # True = the "vein" curves color the inside of the skull (brain and its vessels) instead of separated veins
     # (venography.py)
     venography: bool = False
+    # MR presets (mr_presets): points in MR units (mr.Levels), put on each series' own values by mr.fit_preset
+    mr_units: bool = False
+    # True = above the series' vessel floor only its vessels show (mr.vessel_mask): the fat and noise of an MR angiography
+    mr_clean: bool = False
 
     def curve_samples(self, xs, layer=None):
         """[(opacity, rgb, hide_edges)] of each curve at xs; layer None = all curves, 'normal' / 'bone' = that layer."""
@@ -127,6 +131,8 @@ class TransferFunction:
             background=tuple(d.get("background", (0, 0, 0))),
             edge_threshold=d.get("edge_threshold", 60.0),
             venography=bool(d.get("venography", False)),
+            mr_units=bool(d.get("mr_units", False)),
+            mr_clean=bool(d.get("mr_clean", False)),
         )
         for c in d.get("curves", []):
             name = c.get("name", "Curve")
@@ -263,6 +269,46 @@ def builtin_presets() -> list[TransferFunction]:
         _c("Skin", [(-600, 0, SCALP), (-400, 0.03, SCALP), (-200, 0.03, SCALP), (-120, 0.0, SCALP)]),
         _c("Bone", [(300, 0, BONE_FAINT), (600, 0.02, BONE_FAINT), (1200, 0.035, BONE_FAINT), (3000, 0.05, BONE_FAINT)]),
     ], venography=True))
+    return p
+
+
+SKIN_MR = (215, 150, 115)
+SKIN_MR_HI = (245, 205, 170)
+ENHANCE = (230, 120, 40)
+ENHANCE_HI = (255, 215, 120)
+
+
+def fused_preset() -> TransferFunction:
+    """Arteries of a TOF and veins of a phase contrast on one grid (mr.fuse): arteries stored as +100 × their MR units,
+    veins as -100 ×, so the curves sit at fixed values."""
+    return TransferFunction("MR Arteries (TOF) + Veins (phase contrast)", [
+        _c("Veins", [(-650, 0.9, VENO_HI), (-400, 0.85, VENO_HI), (-300, 0.65, VENO_HI), (-250, 0.3, VENO), (-200, 0, VENO)],
+           layer="normal"),
+        _c("Arteries", [(200, 0, RED), (250, 0.3, RED), (300, 0.6, RED_HI), (400, 0.8, RED_HI), (650, 0.85, RED_HI)]),
+    ])
+
+
+def mr_presets(kind=None) -> list[TransferFunction]:
+    """MR presets, in MR units (mr.py: 0 background, 1 tissue, 2 vessel floor, 3 vessel level, 4 brightest vessels); the
+    3D window puts them on the series' own values (VolumeState.fit_mr_preset). kind 'fused' (arteries + veins of two
+    series): its own preset."""
+    if kind == "fused":
+        return [fused_preset()]
+    p = []
+    p.append(TransferFunction("MR Angio (TOF) - Arteries", [
+        _c("Arteries", [(2.0, 0, RED), (2.5, 0.3, RED), (3.0, 0.6, RED_HI), (4.0, 0.8, RED_HI), (6.0, 0.85, RED_HI)]),
+    ], mr_units=True, mr_clean=True))
+    p.append(TransferFunction("MR Venography (phase contrast) - Veins", [
+        _c("Veins", [(2.0, 0, VENO), (2.5, 0.3, VENO), (3.0, 0.65, VENO_HI), (4.0, 0.85, VENO_HI), (6.0, 0.9, VENO_HI)],
+           layer="normal"),
+    ], mr_units=True, mr_clean=True))
+    p.append(TransferFunction("MR T1 + contrast - Vessels / enhancement", [
+        _c("Enhancing", [(2.0, 0, ENHANCE), (2.5, 0.25, ENHANCE), (3.0, 0.55, ENHANCE_HI), (4.0, 0.75, ENHANCE_HI),
+                         (6.0, 0.8, ENHANCE_HI)]),
+    ], mr_units=True))                  # no clean-up: what a T1 shows bright besides vessels (fat) is no speck
+    p.append(TransferFunction("MR - Head surface", [
+        _c("Skin", [(0.3, 0, SKIN_MR), (0.6, 0.3, SKIN_MR), (1.0, 0.6, SKIN_MR_HI), (6.0, 0.75, SKIN_MR_HI)]),
+    ], mr_units=True))
     return p
 
 

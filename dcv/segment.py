@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from . import vtk_lite as vtk
 from vtkmodules.util import numpy_support
@@ -503,8 +505,10 @@ def auto_grow(data, spacing, seed, k=2.5, anti_leak=ANTI_LEAK_MM, bounds=None, s
 
 
 def build_surface(sub, offset, spacing, smooth=True):
-    """Surface of a cropped binary mask placed at voxel offset (z0, y0, x0)."""
-    m = 3
+    """Surface of a cropped binary mask placed at voxel offset (z0, y0, x0). smooth: True (Gaussian of 1 voxel), a
+    number (its SD in voxels) or False."""
+    sd = 1.0 if smooth is True else float(smooth)
+    m = max(3, int(np.ceil(3 * sd)))
     padded = np.pad(sub, m)
     img = np_to_vtk_image(np.ascontiguousarray(padded), spacing)
     img.SetOrigin((offset[2] - m) * spacing[2], (offset[1] - m) * spacing[1], (offset[0] - m) * spacing[0])
@@ -515,7 +519,7 @@ def build_surface(sub, offset, spacing, smooth=True):
         cast.SetOutputScalarTypeToFloat()
         g = vtk.vtkImageGaussianSmooth()
         g.SetInputConnection(cast.GetOutputPort())
-        g.SetStandardDeviations(1.0, 1.0, 1.0)
+        g.SetStandardDeviations(sd, sd, sd)
         src_port = g.GetOutputPort()
     fe = vtk.vtkFlyingEdges3D()
     if src_port is not None:
@@ -546,7 +550,7 @@ class Segment:
         self.visible = True
         self.opacity = 1.0
         self.spacing = spacing
-        self.smooth = True
+        self.smooth = True              # or the Gaussian's SD in voxels (build_surface)
         self.range = None
         self.seed = None            # clicked voxel it was grown from; None once the brush has changed it
         self._polydata = None
@@ -653,6 +657,7 @@ class VolumeState:
         self.vol = vol
         self.segments: list[Segment] = []
         self.active_segment: Segment | None = None
+        self.brain_index = None         # brain.structure_index of the brain network's labels (main_window, MR)
         self.measurements = {}          # (orientation, index) -> list[Measurement]
         self.removed = None             # uint8 mask scalpel (3D)
         self._undo = []
@@ -708,6 +713,10 @@ class VolumeState:
         self._auto_factor = None
         self._render_f = 1
         self.version = 0
+        self._mr_kind = None            # mr.sequence_kind of an MR series
+        self._mr_levels = None          # mr.levels of it
+        self._mr_vessels = None         # mr.vessel_mask of it
+        self.mr_clean_built = False     # the 3D copy shows only the MR vessels above their floor (update_render_data)
         lo, hi = vol.value_range
         self.tf = builtin_presets()[1].copy() if is_ct else generic_preset(lo, hi)
         self.gain = 1.0
@@ -1121,8 +1130,15 @@ class VolumeState:
         f = self._render_f
         return (sz, sy * f, sx * f)
 
+    def empty_value(self):
+        """What a voxel cut away (scalpel, clean-up) becomes in the 3D copy: below every curve. The MR arteries + veins
+        (mr.fuse) hold the veins below 0 and their background at 0: their minimum would paint the cut as a vein."""
+        if self.vol.modality == "MR" and self.mr_kind == "fused":
+            return 0.0
+        return float(self.vol.value_range[0])
+
     def update_render_data(self):
-        lo = float(self.vol.value_range[0])
+        lo = self.empty_value()
         f = self.render_step()
         self._render_f = f
         src = self.vol.data[:, ::f, ::f]
@@ -1232,9 +1248,63 @@ class VolumeState:
                 d[d > ARTERY_TOP_HU] = ARTERY_TOP_HU
                 d[other] = floor - 1              # neither (brain noise, bone edge): transparent in the normal domain
                 d[veins] = VEIN_OFFSET + np.minimum(src[veins], 3000)
+        self.mr_clean_built = self.mr_clean_on
+        if self.mr_clean_on:
+            # an MR angiography: above the vessel floor only the vessels (mr.vessel_mask), not the scalp's fat or noise
+            floor = self.mr_levels().floor
+            d = self.render_data
+            d[(d >= floor) & ~self.mr_vessels()[:, ::f, ::f]] = math.ceil(floor) - 1     # below the curves (int16 too)
         if self.removed is not None:
             self.render_data[self.removed[:, ::f, ::f].astype(bool)] = lo
         self.version += 1
+
+    # MR ----------------------------------------------------------------------------
+    @property
+    def mr_kind(self):
+        """mr.sequence_kind of this series ('tof', 'pc', 't1', ...); None when it is no MR."""
+        if self.vol.modality != "MR":
+            return None
+        if self._mr_kind is None:
+            from . import mr
+            self._mr_kind = mr.sequence_kind(self.vol.description, mr.image_type_of(self.vol))
+        return self._mr_kind
+
+    def mr_levels(self):
+        """mr.Levels of this series (once)."""
+        if self._mr_levels is None:
+            from . import mr
+            self._mr_levels = mr.levels(self.vol.data, self.mr_kind or "other")
+        return self._mr_levels
+
+    def mr_vessels(self):
+        """mr.vessel_mask of this series (once): what an MR preset with mr_clean shows above the vessel floor."""
+        if self._mr_vessels is None:
+            from . import mr
+            self._mr_vessels = mr.vessel_mask(self.vol.data, self.vol.spacing, self.mr_levels(), self.mr_kind or "other")
+        return self._mr_vessels
+
+    def fit_mr_preset(self, tf):
+        """An MR preset (tf_model.mr_presets) on this series' values; other presets as they are."""
+        if not getattr(tf, "mr_units", False):
+            return tf
+        from . import mr
+        if tf.mr_clean:
+            self.mr_vessels()           # the vessel level and its bright end come from the vessels kept
+        return mr.fit_preset(tf, self.mr_levels())
+
+    def default_mr_preset(self):
+        """The fitted MR preset 3D opens on for this kind of series, or None (the generic curve stays)."""
+        from . import mr
+        from .tf_model import mr_presets
+        name = mr.default_preset_name(self.mr_kind)
+        tf = next((p for p in mr_presets(self.mr_kind) if p.name == name), None)
+        return None if tf is None else self.fit_mr_preset(tf)
+
+    @property
+    def mr_clean_on(self):
+        # an empty vessel mask (nothing that bright) hides nothing
+        return (self.vol.modality == "MR" and bool(getattr(self.tf, "mr_clean", False))
+                and bool(self.mr_vessels().any()))
 
     @property
     def vein_encoded(self):
@@ -1320,7 +1390,7 @@ class VolumeState:
             self.update_render_data()
         else:   # incremental: only blank the newly cut voxels instead of rebuilding the whole 3D copy
             f = self._render_f
-            self.render_data[cut_mask_bool[:, ::f, ::f]] = self.vol.value_range[0]
+            self.render_data[cut_mask_bool[:, ::f, ::f]] = self.empty_value()
             self.version += 1
 
     def undo_cut(self):

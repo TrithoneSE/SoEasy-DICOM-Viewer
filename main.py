@@ -88,4 +88,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()    # the brain network's worker processes start the .exe again
     main()

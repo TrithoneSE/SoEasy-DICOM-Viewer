@@ -419,6 +419,9 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(theme.main_stylesheet())
         os.makedirs(APPDIR, exist_ok=True)
         self.series = {}
+        self._brain_cache = {}      # uid -> brain.structure_index of a series (the network runs once per series)
+        self._echo = {}             # uid -> mr_split.echo_kind (gradient / spin echo, read once)
+        self._mr_kinds = {}         # uid -> mr.sequence_kind of an MR series (read once, for the 3D preset list)
         self.seed_panel = None
         self.states = {}
         self._threads = []
@@ -560,6 +563,14 @@ class MainWindow(QMainWindow):
                            "Open the MPR window (sagittal / coronal / axial, oblique capable)", "mpr")
         self.act_3d = act("3D", "3D VR...", self.open_3d, "Ctrl+3",
                           "Open the 3D VR window (color curves, crop, scalpel, segmentation, 3D measurements)", "3d")
+        self.act_mr_vessels = act("MR vessels", "MR arteries + veins (TOF + phase contrast)...",
+                                  lambda: self.open_mr_vessels(),
+                                  "Ctrl+Alt+3", "3D of the arteries of a time-of-flight angiography (red) and the veins of a "
+                                  "phase-contrast venography (blue) of this study, on one grid", "3d")
+        self.act_brain = act("Brain", "MR brain structures (white matter, cortex, ventricles...)...",
+                             lambda: self.open_brain(), "Ctrl+Alt+B",
+                             "White matter, cortex, ventricles, deep grey nuclei, cerebellum and brain stem of an MR "
+                             "head as 3D segments (a neural network, on this computer)", "3d")
         self.act_fusion = act("Fusion", "Fusion (overlay series)...", self.open_fusion, "Ctrl+U",
                               "Overlay another series (e.g. FLAIR / FA / color FA on T1) on the active viewport",
                               "fusion")
@@ -657,7 +668,9 @@ class MainWindow(QMainWindow):
         tb.addAction(self.act_dsa)
         tb.widgetForAction(self.act_dsa).setPopupMode(QToolButton.MenuButtonPopup)   # click = on / off, ▾ = tools
         tb.addSeparator()
-        for a in (self.act_mpr, self.act_3d, self.act_fusion, self.act_dti, self.act_collage):
+        tb.addAction(self.act_mpr)
+        # MR arteries + veins: in the 3D window's preset list (and the View menu)
+        for a in (self.act_3d, self.act_fusion, self.act_dti, self.act_collage):
             tb.addAction(a)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -766,7 +779,7 @@ class MainWindow(QMainWindow):
         m.addAction(self.privacy_act)
         m.addAction(self.series_dock.toggleViewAction())
         m.addSeparator()
-        for a in (self.act_mpr, self.act_3d, self.act_fusion, self.act_dti):
+        for a in (self.act_mpr, self.act_3d, self.act_mr_vessels, self.act_brain, self.act_fusion, self.act_dti):
             m.addAction(a)
 
         m = mb.addMenu("&Image")
@@ -944,6 +957,8 @@ class MainWindow(QMainWindow):
                     state.plain_loader = lambda st=state: self._plain_series(st)
                 busy.run("Reading the other phase of this CTA...", self._attach_phase_partner, state)
                 busy.run("Looking for contrast in the head...", self._default_vein_preset, state)
+                if state.mr_kind is not None and state.tf.name == "Generic (MR / other)":
+                    busy.run("Finding this MR's vessels and levels...", self._default_mr_preset, state)
                 if state.bone_lock or state.venography or getattr(state.tf, "venography", False):
                     # the bone lock takes its bone from it (VolumeState.bone_source), the venography its vessels
                     busy.run("Reading the plain scan of this study (and lining it up)...", state.plain_data)
@@ -962,6 +977,9 @@ class MainWindow(QMainWindow):
             finally:
                 if own:
                     busy.close()
+            if state.vol.modality == "MR":
+                w.combine = self._combine_entries
+                w._load_preset_list()
             w.tfChanged.connect(self._on_tf_changed)
             w.segmentsChanged.connect(self._on_segments_changed)
             w.closed.connect(self._on_vr_closed)
@@ -1084,6 +1102,14 @@ class MainWindow(QMainWindow):
         if venous or st.thin_skull:
             st.tf = next(p for p in presets if p.venography).copy()
 
+    @staticmethod
+    def _default_mr_preset(st):
+        """An MR opens 3D on the preset of its kind (mr.default_preset_name: TOF -> arteries, phase contrast -> veins, T1 /
+        T2 -> the head's surface), on its own values; anything else keeps the generic curve."""
+        tf = st.default_mr_preset()
+        if tf is not None:
+            st.tf = tf
+
     def closeEvent(self, e):
         if self in MainWindow.windows:
             MainWindow.windows.remove(self)
@@ -1143,6 +1169,331 @@ class MainWindow(QMainWindow):
             self.unsetCursor()
         w.raise_()
         w.activateWindow()
+
+    def _mr_pair(self, uid):
+        """mr.pair_series over the series list, the kind of each series read once."""
+        from . import mr
+        cache = self._mr_kinds
+        infos = list(self.series.values())
+        for s in infos:
+            if s.uid not in cache:
+                cache[s.uid] = mr.kind_of_info(s)
+        return mr.pair_series(infos, uid, kinds=cache)
+
+    def _combine_entries(self, st):
+        """The end of an MR's 3D preset list: its TOF arteries + phase-contrast veins in one view; in that view, each of
+        the two series alone."""
+        uid = st.vol.uid
+        if uid.startswith("mrvessels:"):
+            out = []
+            for u, what in zip(uid.split(":")[1:3], ("arteries", "veins")):
+                info = self.series.get(u)
+                if info is not None:
+                    out.append((f"⇄ {info.description} alone ({what})",
+                                lambda i=info: self._load(i, lambda s: self.vr_window(s).raise_())))
+            src = self._brain_source(st) if st.brain_index is None else None
+            if st.brain_index is not None or src is not None:
+                wait = "" if st.brain_index is not None or self._brain_known(src) else ", about a minute"
+                frm = f" (from {self.series[src].description}{wait})" if src else ""
+                out.append((f"◉ Brain structures with these vessels{frm}...", lambda: self.open_brain(st)))
+            return out
+        out = []
+        if self._mr_pair(uid) is not None:
+            out.append(("⇄ Combine: arteries (TOF) + veins (phase contrast)...", lambda: self.open_mr_vessels(uid)))
+        from . import brain
+        if brain.suitable(st.vol, st.mr_kind):
+            out.append(("◉ Brain structures: white matter, cortex, ventricles..."
+                         + ("" if st.brain_index is not None or self._brain_known(st.vol.uid) else " (about a minute)"),
+                         lambda: self.open_brain(st)))
+            if self._veins_offered(st):
+                out.append(("◉ Veins (sinuses) of this contrast T1, experimental..."
+                            + ("" if st.brain_index is not None or self._brain_known(st.vol.uid)
+                               else " (about a minute)"), lambda: self.open_contrast_veins(st)))
+        return out
+
+    def _veins_offered(self, st):
+        from . import mr_split
+        uid = st.vol.uid
+        if st.mr_kind not in ("t1", "t1c") or not mr_split.has_contrast(st.vol, st.mr_kind):
+            return False
+        if uid not in self._echo:
+            self._echo[uid] = mr_split.echo_kind(st.vol)
+        return mr_split.usable(st.vol, st.mr_kind, self._echo[uid])[0]
+
+    def open_contrast_veins(self, st=None):
+        """The veins (dural sinuses, the larger veins) of a gradient-echo T1 after contrast, as one segment
+        (mr_split.veins: by where they run, from the brain structures, which it runs first when not done). Segments
+        that are not brain structures (a tumour grown from a seed) are left out of the vessels."""
+        from . import mr_split
+        st = st or self._active_state()
+        if st is None:
+            return
+        ok, why = mr_split.usable(st.vol, st.mr_kind, self._echo.get(st.vol.uid))
+        if not ok:
+            QMessageBox.information(self, "Veins of a contrast T1", why)
+            return
+        w = self.vr_window(st)
+        busy = BusyDialog(w, "Veins of a contrast T1")
+        try:
+            if st.brain_index is None:
+                idx = self._brain_index_of(st, busy)
+                if idx is None:
+                    return
+                st.brain_index = idx
+            taken = [(s.sub, s.off) for s in st.segments if getattr(s, "brain", None) is None
+                     and not getattr(s, "veins", False) and s.sub.size]
+            v = busy.run("Finding the bright vessels...", mr_split.veins, st.vol, st.brain_index, taken, busy.note)
+            if v is None:
+                busy.hide()
+                QMessageBox.information(
+                    self, "Veins of a contrast T1",
+                    f"No enhancing sinuses on {st.vol.description}: is it after contrast? (Before contrast the veins "
+                    "are not bright on a T1.)")
+                return
+            old = next((s for s in st.segments if getattr(s, "veins", False)), None)
+            seg = busy.run("Building the 3D surface...", self._veins_segment, st, v, old)
+        except MemoryError:
+            busy.hide()
+            QMessageBox.warning(self, "Veins of a contrast T1", "Not enough free memory (it needs about 2 GB): close "
+                                "other series or programs and try again.")
+            return
+        finally:
+            busy.close()
+        if old is None:
+            st.segments.append(seg)
+        st.active_segment = seg
+        self._brain_follow(st)
+        self._all_slices(lambda v: v.invalidate(), st)
+        w._refresh_seg_list(select=seg)
+        w.vr.sync_segments()
+        w.tabs.setCurrentIndex(1)
+        w.raise_()
+        w.activateWindow()
+        w.statusBar().showMessage(
+            f"Veins (experimental): {seg.volume_ml:.1f} ml, the sinuses and the larger veins, told from the arteries by "
+            "where they run. Small veins against arteries can be wrong; arteries need a TOF. An enhancing tumour: grow "
+            "it from a seed first, then pick this again.", 20000)
+
+    @staticmethod
+    def _veins_segment(st, v, old):
+        """The veins as a segment (old: the one to update), its surface built here (BusyDialog.run's thread)."""
+        if old is None:
+            seg = Segment("Veins (sinuses)", v, (0, 0, 0), st.vol.shape, (0.25, 0.45, 1.0), st.vol.spacing)
+            seg.veins = True
+        else:
+            seg = old
+            seg.sub, seg.off = v, (0, 0, 0)
+            seg.rebuild()
+        _ = seg.polydata
+        return seg
+
+    def _brain_known(self, uid):
+        st = self.states.get(uid)
+        return uid in self._brain_cache or (st is not None and st.brain_index is not None)
+
+    def _brain_source(self, st):
+        """The series whose brain goes into the 3D of a study's arteries + veins: one already done, else the study's
+        3D T1 (MPRAGE, SPACE, BRAVO...), else another head series. None when the study has none."""
+        from . import mr
+        parts = st.vol.uid.split(":")
+        tof = self.series.get(parts[1]) if len(parts) == 3 else None
+        if tof is None:
+            return None
+        rank = {"t1": 3, "t1c": 2, "flair": 1, "t2": 1}
+        best = None
+        for s in self.series.values():
+            if s.derived is not None or s.study_uid != tof.study_uid or s.modality != "MR":
+                continue
+            kind = self._mr_kinds.get(s.uid) or self._mr_kinds.setdefault(s.uid, mr.kind_of_info(s))
+            if kind not in rank:
+                continue
+            d = s.description.lower()
+            score = (self._brain_known(s.uid), rank[kind] + 5 * any(w in d for w in (
+                "mprage", "iso", "3d", "space", "bravo", "spgr", "tfe", "vibe")) - ("_fs" in d or " fs" in d), s.count)
+            if best is None or score > best[0]:
+                best = (score, s.uid)
+        return best[1] if best else None
+
+    def open_brain(self, st=None, source=None):
+        """Brain structures of an MR head (brain.segment, about a minute the first time) as segments in its 3D window.
+        Segments that are not brain structures (a tumour grown from a seed) keep their voxels (_brain_segments). In the
+        3D of a study's arteries + veins: the brain of series `source` (else _brain_source) put on that grid, the
+        vessels staying a volume."""
+        from . import brain
+        st = st or self._active_state()
+        if st is None:
+            return
+        fused = st.vol.uid.startswith("mrvessels:")
+        if fused and st.brain_index is None:
+            source = source or self._brain_source(st)
+            if source is None or source not in self.series:
+                QMessageBox.information(self, "Brain structures", "This study has no MR series of the head to take "
+                                        "the brain from (a 3D T1 works best; T2 or FLAIR too).")
+                return
+        elif st.brain_index is None and not brain.suitable(st.vol, st.mr_kind):
+            QMessageBox.information(
+                self, "Brain structures",
+                "This needs an MR series of the head: a 3D T1 (MPRAGE, SPGR / BRAVO, TFE) works best; T2, FLAIR "
+                "and thick slices work too, less exactly. Not an angiography, a diffusion series or a projection.")
+            return
+        w = self.vr_window(st)
+        busy = BusyDialog(w, "Brain structures")
+        try:
+            if st.brain_index is None and fused:
+                info = self.series[source]
+                src = self.states.get(source) or busy.run(f"Reading {info.description}...",
+                                                          lambda: VolumeState(load_series(info)))
+                idx = self._brain_index_of(src, busy)
+                if idx is None:
+                    return
+                st.brain_index = busy.run(f"Putting the brain of {info.description} on this grid...",
+                                          brain.resample_index, src.vol, idx, st.vol)
+            elif st.brain_index is None:
+                idx = self._brain_index_of(st, busy)
+                if idx is None:
+                    return
+                st.brain_index = idx
+            made, _ = busy.run("Building the 3D surfaces...", self._brain_segments, st, True)
+        except MemoryError:
+            busy.hide()
+            QMessageBox.warning(self, "Brain structures", "Not enough free memory (it needs about 2 GB): close other "
+                                "series or programs and try again.")
+            return
+        finally:
+            busy.close()
+        self._all_slices(lambda v: v.invalidate(), st)
+        w._refresh_seg_list()
+        w.vr.sync_segments()
+        if made and not fused:
+            w.hide_vol_chk.setChecked(True)
+            w.vr.renderer.ResetCamera()         # on the brain (the head is hidden)
+            w.vr.render()
+        w.tabs.setCurrentIndex(1)
+        w.raise_()
+        w.activateWindow()
+        w.statusBar().showMessage(
+            ("Brain structures with the arteries and veins (the volume); the ones outside the vessels' box are cut. "
+             if fused else "'Hide volume' shows the head again. ")
+            + "From a network trained on healthy brains: around a tumour, oedema or a resection cavity they are less "
+            "reliable. Grow the tumour from a seed (Segment tab): it takes its voxels from them.", 20000)
+
+    def _brain_index_of(self, st, busy):
+        """brain.structure_index of a series: cached, else by the network (busy shows its steps). None, after telling
+        the user, when it finds no brain."""
+        from . import brain
+        idx = st.brain_index if st.brain_index is not None else self._brain_cache.get(st.vol.uid)
+        if idx is None:
+            lab = busy.run("Starting...", brain.segment, st.vol, None, busy.note)
+            idx = busy.run("Sorting the labels into structures...", brain.structure_index, lab)
+            del lab
+            if brain.brain_ml(idx, st.vol.spacing) < brain.MIN_BRAIN_ML:
+                busy.hide()
+                QMessageBox.information(
+                    self, "Brain structures",
+                    "The network found no whole brain in this series: it needs the head, or most of the brain.")
+                return None
+        self._brain_cache[st.vol.uid] = idx
+        return idx
+
+    def _brain_segments(self, st, add=False):
+        """Make the brain structures' segments agree with st.brain_index minus the voxels of the other segments
+        (a tumour); with add, also make the ones missing (the user's deletions otherwise stay deleted). Returns (any
+        segment added, any segment changed). Surfaces are built here (open_brain runs it in BusyDialog.run's thread)."""
+        from . import brain
+        others = [s for s in st.segments if getattr(s, "brain", None) is None and s.sub.size]
+        key = tuple((s.id, s.version) for s in others)
+        have = {s.brain: s for s in st.segments if getattr(s, "brain", None) is not None}
+        if not add and key == getattr(st, "_brain_key", None):
+            return False, False
+        st._brain_key = key
+        made = changed = False
+        for k, m in brain.structure_masks(st.brain_index, [(s.sub, s.off) for s in others]):
+            seg = have.get(k)
+            if seg is None:
+                if not add or not m.any():
+                    continue
+                name, _, color, opacity = brain.STRUCTURES[k - 1]
+                seg = Segment(name, m, (0, 0, 0), st.vol.shape, color, st.vol.spacing)
+                seg.brain, seg.opacity = k, opacity
+                # labels of 1 mm: smoothed over ~1 mm on a finer grid (the arteries + veins'), else steps show
+                seg.smooth = max(1.0, 1.0 / min(st.vol.spacing))
+                st.segments.append(seg)
+                made = True
+            elif int(seg.sub.sum(dtype=np.int64)) != int(m.sum(dtype=np.int64)):
+                seg.sub, seg.off = m, (0, 0, 0)
+                seg.rebuild()
+            else:
+                continue
+            changed = True
+            if add:
+                _ = seg.polydata            # the surface, built off the GUI thread
+        return made, changed
+
+    def _brain_follow(self, state):
+        """A segment changed: the brain structures give its voxels up (or take them back)."""
+        if state.brain_index is None or not self._brain_segments(state)[1]:
+            return
+        self._all_slices(lambda v: v.invalidate(), state)
+        w = self.vr_windows.get(id(state))
+        if w is not None:
+            w._refresh_seg_list()
+            w.vr.sync_segments()
+
+    def open_mr_vessels(self, uid=None):
+        """Arteries of the study's TOF and veins of its phase contrast in one 3D (mr.fuse), added to the series list as
+        a derived series. The series `uid` (else the active one) picks the pair when it is one of them
+        (mr.pair_series)."""
+        from . import mr
+        if uid is None:
+            st = self._active_state()
+            uid = st.vol.uid if st is not None else None
+        pair = self._mr_pair(uid)
+        if pair is None:
+            QMessageBox.information(
+                self, "MR arteries + veins",
+                "This needs two MR series of one study: a time-of-flight angiography (TOF, the arteries) and a "
+                "phase-contrast venography (its summed image, e.g. '..._MSUM', the veins).")
+            return
+        tof_info, pc_info = pair
+        asked, uid = uid, f"mrvessels:{tof_info.uid}:{pc_info.uid}"
+        if uid in self.states:
+            self.vr_window(self.states[uid]).raise_()
+            self._brain_with_vessels(self.states[uid], asked)
+            return
+
+        def state_of(info):
+            return self.states.get(info.uid) or VolumeState(load_series(info))
+
+        busy = BusyDialog(self, "MR arteries + veins")
+        try:
+            tof = busy.run(f"Reading the arteries' series ({tof_info.description})...", state_of, tof_info)
+            pc = busy.run(f"Reading the veins' series ({pc_info.description})...", state_of, pc_info)
+            busy.run("Finding the arteries...", tof.mr_vessels)
+            busy.run("Finding the veins...", pc.mr_vessels)
+            vol = busy.run("Putting both on one grid...", mr.fuse, tof.vol, tof.mr_levels(), tof.mr_vessels(), pc.vol,
+                           pc.mr_levels(), pc.mr_vessels())
+        finally:
+            busy.close()
+        if vol is None:
+            QMessageBox.information(self, "MR arteries + veins",
+                                    f"{tof_info.description} and {pc_info.description} share no patient coordinates, "
+                                    "or one of them shows no vessels.")
+            return
+        st = self._add_derived(vol, 1300, 0)
+        st.tf = st.default_mr_preset()
+        w = self.vr_window(st)
+        w.raise_()
+        w.activateWindow()
+        self.statusBar().showMessage(
+            f"Arteries (red) from {tof_info.description}, veins (blue) from {pc_info.description}: added to the series "
+            "list. A phase-contrast vessel beside a TOF artery counts as that artery; above or below the TOF's slab "
+            "the phase contrast's arteries stay blue.", 15000)
+        self._brain_with_vessels(st, asked)
+
+    def _brain_with_vessels(self, st, uid):
+        """Combined from a series whose brain structures are done: they come along into the arteries + veins."""
+        if uid and st.brain_index is None and self._brain_known(uid):
+            self.open_brain(st, source=uid)
 
     def open_mpr(self):
         s = self._active_slice()
@@ -1230,6 +1581,7 @@ class MainWindow(QMainWindow):
             w = self.vr_window(state)
         finally:
             self.unsetCursor()
+        self._brain_follow(state)
         w._refresh_seg_list()
         w.vr.sync_segments()
         w.tabs.setCurrentIndex(1)
@@ -1238,6 +1590,7 @@ class MainWindow(QMainWindow):
 
     def _on_panel_changed(self, state):
         """The panel changed a segment: the slices follow, and the 3D window if there is one."""
+        self._brain_follow(state)
         self._all_slices(lambda v: v.invalidate(), state)
         w = self.vr_windows.get(id(state))
         if w is not None:
@@ -1245,6 +1598,7 @@ class MainWindow(QMainWindow):
             w.vr.sync_segments()
 
     def _on_segments_changed(self, state):
+        self._brain_follow(state)
         self._all_slices(lambda v: v.invalidate(), state)
         if self.seed_panel is not None and self.seed_panel.state is state:
             self.seed_panel.sync()

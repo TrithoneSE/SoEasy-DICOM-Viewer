@@ -49,6 +49,8 @@ export interface Header {
   spacingBetweenSlices: number | null;
   iop: number[] | null;
   ipp: number[] | null;
+  /** Enhanced multiframe: the Image Position (Patient) of every frame, in frame order (null: not all of them there). */
+  framePositions: number[][] | null;
   frameTimeMs: number | null;
   dsa: DsaHint;
 }
@@ -114,6 +116,25 @@ function item(ds: DataSet | undefined, tag: string, i = 0): DataSet | undefined 
 /** Functional group macro (enhanced multiframe): shared groups, else the first frame's. */
 function group(ds: DataSet, seqTag: string): DataSet | undefined {
   return item(item(ds, T.shared), seqTag) ?? item(item(ds, T.perFrame), seqTag);
+}
+
+/** Per-frame functional groups: each frame's Plane Position (null when a frame has none, or the frames lie in planes
+ *  of several orientations: a localizer). */
+function framePositions(ds: DataSet, frames: number): number[][] | null {
+  const items = ds.elements[T.perFrame]?.items;
+  if (frames < 2 || !items || items.length !== frames) return null;
+  const shared = nums(item(item(ds, T.shared), T.planeOri), T.iop);
+  let first: number[] | null = null;
+  const out: number[][] = [];
+  for (const it of items) {
+    const p = nums(item(it.dataSet, T.planePos), T.ipp);
+    const o = nums(item(it.dataSet, T.planeOri), T.iop) ?? shared;
+    if (!p || p.length !== 3 || !o || o.length !== 6) return null;
+    first ??= o;
+    if (o.some((v, i) => Math.abs(v - first![i]) > 1e-3)) return null;
+    out.push(p);
+  }
+  return out;
 }
 
 function frameTime(ds: DataSet): number | null {
@@ -247,6 +268,7 @@ export function readHeader(ds: DataSet): Header {
     spacingBetweenSlices: num(pm, T.spacingBetween) ?? num(ds, T.spacingBetween),
     iop: iop && iop.length === 6 ? iop : null,
     ipp: ipp && ipp.length === 3 ? ipp : null,
+    framePositions: framePositions(ds, frames),
     frameTimeMs: frames > 1 ? frameTime(ds) : null,
     dsa: dsaHint(ds, frames),
   };

@@ -754,6 +754,14 @@ class VolumeView(QWidget):
             actor.SetVisibility(seg.visible)
             actor.GetProperty().SetColor(*seg.color)
             actor.GetProperty().SetOpacity(seg.opacity)
+        # see-through segments (brain structures, one inside the other) are drawn in depth order only with depth
+        # peeling; it costs a few passes, so only while one is shown
+        peel = any(s.visible and s.opacity < 1 for s in live.values())
+        if bool(self.renderer.GetUseDepthPeeling()) != peel:
+            self.renderer.SetUseDepthPeeling(peel)
+            self.renderer.SetUseDepthPeelingForVolumes(peel)     # the volume (vessels) between see-through surfaces
+            self.renderer.SetMaximumNumberOfPeels(8)
+            self.renderer.SetOcclusionRatio(0.05)
         self._apply_planes()
         self.render()
 

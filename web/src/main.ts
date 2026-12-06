@@ -17,6 +17,7 @@ import { contrastName, MATCH_MIN as VENO_MATCH_MIN, thinSkull } from "./vr/venog
 import { boneAndVessels, forceGridStep } from "./vr/bone";
 import { loadVesselAtlas } from "./vr/atlas";
 import { isPhasePair, phaseOfName } from "./vr/phases";
+import { FUSE_BUDGET, fuse, mrLevels, pairSeries, sequenceKind, vesselBits, type FuseInput } from "./vr/mr";
 import { MAX_SEGMENTS_3D, type SegmentMask } from "./vr/renderer";
 import { QUALITY, VIEWS, VRView, type Resolution } from "./vr/view3d";
 import { Viewport, type Tool } from "./view/viewport";
@@ -985,14 +986,87 @@ function fillPresets() {
     list.forEach((tf, i) => g.append(new Option(tf.name, `${prefix}${i}`)));
     sel.append(g);
   };
-  add("Built-in", builtinPresets(), "b");
+  add(v.vol?.modality === "MR" ? "Built-in (MR)" : "Built-in", v.presets(), "b");
   add("My presets", userPresets(), "u");
+  // MR: the arteries of a TOF and the veins of a phase contrast in one view (mr.ts fuse), and back
+  const fusedOpen = v.mrKind === "fused", own = currentVolume();
+  if (fusedOpen || mrPair()) {
+    const g = document.createElement("optgroup");
+    g.label = "Combine";
+    g.append(fusedOpen ? new Option(`Back to ${own?.description || "this series"} alone`, "unfuse")
+      : new Option("Arteries (TOF) + veins (phase contrast)…", "fuse"));
+    sel.append(g);
+  }
   const cur = [...sel.options].find((o) => o.text === v.tf.name);
   if (cur) sel.value = cur.value;
   else {
     sel.prepend(new Option(`${v.tf.name} (edited)`, "cur"));
     sel.value = "cur";
   }
+}
+
+/** MR in 3D: the TOF and phase-contrast series to combine with the series shown (mr.ts pairSeries), or null. */
+function mrPair(): [Series, Series] | null {
+  const v = currentVolume();
+  return v && v.modality === "MR" && state.current ? pairSeries(state.series, state.current) : null;
+}
+
+/** Put a volume in the 3D view that is open (the fused arteries + veins, or the series again). */
+function show3d(vol: Volume) {
+  const view = vr();
+  view.open(vol);
+  sync3dSegments(false);
+  editor?.setData(view.tf, view.lo, view.hi, view.hist);
+  vrLabel();
+  syncPanel();
+}
+
+/** The arteries of a TOF (red) and the veins of a phase contrast (blue) of this study in one 3D view (dcv/main_window.py
+ *  open_mr_vessels): both read whole, their vessels found, put on one grid along the TOF. */
+async function openMrVessels() {
+  const pair = mrPair();
+  if (!pair) return;
+  const vols: Volume[] = [];
+  for (const s of pair) {
+    const o = (await load(s))?.vol;
+    if (!o) {
+      fillPresets();
+      return;
+    }
+    if (!o.complete) {
+      const poll = window.setInterval(() => progress(o.readyCount, o.n, `Reading ${o.description}…`), 200);
+      progress(o.readyCount, o.n, `Reading ${o.description}…`);
+      await o.want(Array.from({ length: o.n }, (_, k) => k));
+      clearInterval(poll);
+      hideProgress();
+    }
+    vols.push(o);
+  }
+  if (mode !== "3d") return;
+  busy("Finding the vessels of both series and putting them on one grid…", () => {
+    const [tof, pc]: FuseInput[] = vols.map((vol) => {
+      const kind = sequenceKind(vol.description, vol.imageType), dims: [number, number, number] = [vol.cols, vol.rows, vol.n];
+      const lv = mrLevels(vol.data, dims, kind);
+      return { vol, lv, bits: vesselBits(vol.data, dims, vol.spacing, lv, kind) };
+    });
+    const fused = fuse(tof, pc, IOS ? FUSE_BUDGET / 2.5 : FUSE_BUDGET);
+    // the partner series goes again (the 3D view keeps its copy on the combined grid)
+    const onScreen = new Set(cellSeries.slice(0, cells));
+    for (const s of pair) {
+      if (s === state.current || onScreen.has(s)) continue;
+      state.volumes.get(s)?.dispose();
+      state.volumes.delete(s);
+    }
+    state.used = state.used.filter((s) => state.volumes.has(s));
+    if (!fused) {
+      toast("These two series share no patient coordinates, or one shows no vessels: nothing to combine");
+      fillPresets();
+      return;
+    }
+    show3d(fused);
+    toast(`Arteries of ${tof.vol.description} in red, veins of ${pc.vol.description} in blue. Arteries the phase contrast `
+      + "shows outside the TOF's slab stay blue.", 9000);
+  });
 }
 
 /** Busy text over the view while something heavy runs on the main thread (bone area, upload). */
@@ -1247,7 +1321,16 @@ $("t3-png").addEventListener("click", async () => {
 
 $("vr-preset").addEventListener("change", () => {
   const val = $<HTMLSelectElement>("vr-preset").value;
-  const list = val.startsWith("u") ? userPresets() : builtinPresets();
+  if (val === "fuse") {
+    void openMrVessels();
+    return;
+  }
+  if (val === "unfuse") {
+    const own = currentVolume();
+    if (own) busy("Upload to the graphics card…", () => show3d(own));
+    return;
+  }
+  const list = val.startsWith("u") ? userPresets() : vr().presets();
   const tf = list[+val.slice(1)];
   if (!tf || !editor) return;
   const apply = () => {
@@ -1284,7 +1367,7 @@ $("vr-preset").addEventListener("change", () => {
         : ml ? `One series: blue = dural sinuses found by anatomy (${Math.round(ml)} ml, often only part of them); red = every other vessel`
           : "One series: no dural sinus could be traced.") + better, better ? 9000 : 3500);
     });
-  } else busy("Applying…", apply);
+  } else busy(tf.mr_clean ? "Finding this MR's vessels…" : "Applying…", apply);
 });
 $("vr-art").addEventListener("change", () => {
   const raw = $<HTMLInputElement>("vr-art").value.trim();

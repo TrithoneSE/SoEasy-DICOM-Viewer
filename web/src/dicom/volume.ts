@@ -29,6 +29,8 @@ export class Volume {
   readonly wl: number | null;
   readonly modality: string;
   readonly description: string;
+  /** ImageType of the first image, upper case (MR: tells a TOF or a summed phase-contrast image, mr.ts sequenceKind). */
+  readonly imageType: string[];
   readonly patient: string;
   readonly monochrome1: boolean;
   readonly dsaHint: DsaHint | null;
@@ -39,6 +41,9 @@ export class Volume {
   readonly direction: M3;
   /** Image Position (Patient) of each slice in display order (null: no geometry, or a multiframe run). */
   readonly positions: V3[] | null;
+  /** An enhanced stack (Enhanced MR / CT: one file, a frame per slice): slot k holds frame order[k] of the file, the
+   *  frames sorted along the normal like dcv/loader.py _enhanced_geometry. Null for anything else. */
+  readonly order: number[] | null;
   /** The series it was loaded from: segments stay with it when the decoded pixels are dropped for memory. */
   readonly series: Series;
   /** Patient coordinate system: the Frame of Reference UID (else the study): reference lines only within one. */
@@ -63,17 +68,21 @@ export class Volume {
     this.data = this.rgb ? new Int16Array(0) : storageFor(items).alloc(this.n * N);
     this.spacingKnown = !!h.spacing;
     this.spacingSource = h.spacingSource;
-    this.spacing = [sliceSpacing(s, items), h.spacing?.[0] ?? 1, h.spacing?.[1] ?? 1];
+    const stack = s.multiframe ? enhancedStack(h) : null;
+    this.order = stack?.order ?? null;
+    this.spacing = [stack?.step ?? sliceSpacing(s, items), h.spacing?.[0] ?? 1, h.spacing?.[1] ?? 1];
     this.frameTimeMs = h.frameTimeMs;
     this.ww = h.ww && h.ww > 1 ? h.ww : null;
     this.wl = this.ww !== null ? h.wl : null;
     this.modality = h.modality;
     this.description = s.description;
+    this.imageType = h.imageType;
     this.patient = h.patientName;
     this.monochrome1 = h.photometric === "MONOCHROME1";
     this.dsaHint = s.multiframe || s.images ? h.dsa : null;
     this.direction = directionFromIop(items[0].h.iop);
-    this.positions = !s.multiframe && items.every((i) => i.h.iop && i.h.ipp) ? items.map((i) => i.h.ipp!.slice(0, 3) as V3) : null;
+    this.positions = stack ? stack.positions
+      : !s.multiframe && items.every((i) => i.h.iop && i.h.ipp) ? items.map((i) => i.h.ipp!.slice(0, 3) as V3) : null;
     this.space = h.frameOfRef || h.studyUid;
     this.ready = new Uint8Array(this.n);
     this.loader = new Loader(this, s, items, first);
@@ -167,10 +176,37 @@ export class Volume {
   }
 }
 
+/** A volume made here, not loaded (mr.ts fuse): every slice there, no loader. */
+export function madeVolume(o: {
+  data: Int16Array | Float32Array; cols: number; rows: number; n: number; spacing: [number, number, number]; direction: M3;
+  positions: V3[]; modality: string; description: string; patient: string; ww: number | null; wl: number | null;
+  space: string; series: Series;
+}): Volume {
+  const v = Object.create(Volume.prototype) as Volume;
+  return Object.assign(v, {
+    rgb: null, spacingKnown: true, spacingSource: "pixel", frameTimeMs: null, imageType: [], monochrome1: false, dsaHint: null,
+    multiframe: false, run: false, order: null, ready: new Uint8Array(o.n).fill(1), readyCount: o.n, errors: [], onFrame: null,
+    loader: null, range: null, ...o,
+  });
+}
+
 /** Int16 for integer Rescale Slope / Intercept (what CT, MR and XA use), else Float32. */
 function storageFor(items: Instance[]): { alloc: (n: number) => Pixels } {
   const small = items.every(({ h }) => Number.isInteger(h.slope) && Number.isInteger(h.intercept));
   return { alloc: (n) => (small ? new Int16Array(n) : new Float32Array(n)) };
+}
+
+/** The slice order of an enhanced multiframe stack: parallel frames at distinct positions, no frame time (not a run). */
+function enhancedStack(h: Header): { order: number[]; positions: V3[]; step: number } | null {
+  const P = h.framePositions;
+  if (!P || !h.iop || h.frameTimeMs || P.length !== h.frames) return null;
+  const nrm = normal(h.iop);
+  const keys = P.map((p) => p[0] * nrm[0] + p[1] * nrm[1] + p[2] * nrm[2]);
+  const order = keys.map((_, k) => k).sort((a, b) => keys[a] - keys[b] || a - b);
+  const steps = order.slice(1).map((k, i) => keys[k] - keys[order[i]]);
+  if (steps.some((d) => d < 1e-3)) return null;                // repeated positions: echoes / time points
+  const sorted = [...steps].sort((a, b) => a - b);
+  return { order, positions: order.map((k) => P[k].slice(0, 3) as V3), step: sorted[Math.floor(sorted.length / 2)] };
 }
 
 function sliceSpacing(s: Series, items: Instance[]): number {
@@ -318,7 +354,7 @@ class Loader {
     if (this.s.multiframe) {
       const f = await this.multiframe();
       h = f.h;
-      bytes = await f.frame(k);
+      bytes = await f.frame(this.vol.order?.[k] ?? k);
     } else {
       const buf = await this.items[k].src.read();
       const ds = parse(buf, false);

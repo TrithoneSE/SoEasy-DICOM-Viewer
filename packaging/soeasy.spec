@@ -29,7 +29,7 @@ DROP = (
 a = Analysis(
     [os.path.join(ROOT, "main.py")],
     pathex=[ROOT],
-    datas=[(os.path.join(ROOT, "assets"), "assets")]
+    datas=[(os.path.join(ROOT, "assets"), "assets"), (os.path.join(ROOT, "dcv", "models"), os.path.join("dcv", "models"))]
     + copy_metadata("pydicom") + copy_metadata("pylibjpeg") + copy_metadata("pylibjpeg-libjpeg")
     + copy_metadata("pylibjpeg-openjpeg"),
     # pydicom finds its pixel decoders at run time; pylibjpeg finds its plugins through package metadata

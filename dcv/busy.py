@@ -41,6 +41,11 @@ class BusyDialog(QDialog):
         for w in (self.title, self.bar, self.detail):
             lay.addWidget(w)
         self.setFixedSize(440, 112)
+        self._note = None
+
+    def note(self, text):
+        """The detail line from the worker thread (shown by run's timer on the GUI thread)."""
+        self._note = text
 
     def stage(self, text):
         """Show the next step and repaint now (before blocking GUI-thread work)."""
@@ -69,7 +74,14 @@ class BusyDialog(QDialog):
         t.start()
         loop = QEventLoop()
         timer = QTimer()
-        timer.timeout.connect(lambda: None if t.is_alive() else loop.quit())
+
+        def tick():
+            if self._note is not None:
+                self.detail.setText(self._note)
+                self._note = None
+            if not t.is_alive():
+                loop.quit()
+        timer.timeout.connect(tick)
         timer.start(30)
         if t.is_alive():
             loop.exec()

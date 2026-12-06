@@ -296,6 +296,9 @@ export class VolumeRenderer {
   /** Both phases of a CTA and no vein layer: their arteries a cell wider, and the bone lock's HU. Outside the bone area
    *  what reaches it and is no artery is bone (it moved between the phases; dcv/segment.py update_render_data). */
   hard: { arteries: BoneRegion; hu: number } | null = null;
+  /** An MR preset with mr_clean: above `floor` only the voxels in `bits` (the vessels, mr.ts vesselBits, one bit per voxel
+   *  of the volume); the rest is stored at `hide`, below the curves. */
+  mr: { bits: Uint32Array; floor: number; hide: number } | null = null;
   private segs: SegSlot[] = [];
   private segDummy: WebGLTexture | null = null;
   private tfRange: [number, number] = [0, 1];
@@ -386,7 +389,9 @@ export class VolumeRenderer {
     const [nx, ny] = this.dims;
     const f = this.f;
     const [sx0, sy0, sz0] = this.start;
-    const air = ct ? CT_FLOOR : vol.valueRange()[0];
+    // what a cut voxel becomes: below every curve. The MR arteries + veins (mr.ts fuse) hold the veins below 0 and
+    // their background at 0: its minimum would paint the cut as a vein
+    const air = ct ? CT_FLOOR : vol.series.id.startsWith("mrvessels:") ? 0 : vol.valueRange()[0];
     gl.bindTexture(gl.TEXTURE_3D, this.vol);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     const chunk = Math.max(1, Math.floor(1e6 / (nx * ny)));       // ~4 MB of Float32 staging at a time
@@ -397,6 +402,7 @@ export class VolumeRenderer {
     // bone from the plain scan: what did not get brighter with contrast is no vessel either (dcv/segment.py)
     const quiet = bone?.enhanced ?? null, hide = notVesselHu(m);
     const hard = bone && !m ? this.hard : null, ha = hard?.arteries;
+    const mr = ct ? null : this.mr;
     for (let c0 = z0; c0 < z1; c0 += chunk) {
       const c1 = Math.min(z1, c0 + chunk);
       let o = 0;
@@ -429,6 +435,10 @@ export class VolumeRenderer {
             }
             let v = d[row + x * f];
             if (ct && v < CT_FLOOR) v = CT_FLOOR;
+            if (mr && v >= mr.floor) {
+              const k = row + x * f;
+              if (!(mr.bits[k >>> 5] & (1 << (k & 31)))) v = mr.hide;
+            }
             let inArea = false;
             if (bone) {
               const bi = by + Math.floor((sx0 + x * f) / bone.f);

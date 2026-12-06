@@ -261,6 +261,47 @@ slower (the 3D view then uses half resolution for large volumes). The Start-menu
 - **Curve editor**: each tissue is a curve (opacity over HU) with its own colours, drawn over the histogram. Built-in
   presets (bone, CT angiography with arteries / veins, skin, muscle, enhancing lesion, lung), your own presets, and a
   colour picker that creates a curve from a tissue you click in 2D.
+- **MR in 3D**: an MR series lists presets of its own — *MR Angio (TOF) - Arteries*, *MR Venography (phase contrast) -
+  Veins*, *MR T1 + contrast - Vessels / enhancement* and *MR - Head surface* — and 3D opens on the one of its kind (a
+  time-of-flight angiography on its arteries, the summed phase-contrast image on its veins, a T1 / T2 on the head's
+  surface), read from the series description and ImageType. MR has no fixed scale like HU, so the presets are measured on
+  each series: its background, its tissue level and spread, the vessel floor above them and the level of the vessels
+  found. The angiography presets show only the vessels above that floor: what is connected to something clearly brighter
+  and is no speck, so the scalp's fat and the temporal muscles (bright on a TOF, never as bright as flowing blood) and the
+  noise of a phase contrast stay out. On a real 512 × 512 × 194 TOF this takes 0.6 s.
+- **MR arteries + veins** (the last entry of a TOF's or a phase contrast's 3D preset list, *⇄ Combine: arteries (TOF)
+  + veins (phase contrast)*, on the desktop and the web; in the combined view *⇄ … alone* goes back to either series;
+  also *View → MR arteries + veins*, Ctrl+Alt+3): the arteries of a study's time-of-flight angiography in red and
+  the veins of its phase-contrast venography in blue, in one 3D. The two series are put on one grid along the TOF's axes
+  over the box of both their vessels, by their patient coordinates (same frame of reference); a phase-contrast vessel
+  beside a TOF artery counts as that artery. The series in use picks the pair when it is one of them; otherwise the first
+  TOF and the phase contrast nearest to it in series number. Above or below the TOF's slab the phase contrast's arteries
+  stay blue (the TOF does not cover them). The desktop adds the result to the series list; on a real TOF and phase
+  contrast it takes some 7 s (the web some 3 s, on a coarser grid).
+- **MR brain structures** (desktop; the last entry of an MR head's 3D preset list, *◉ Brain structures*, also
+  *View → MR brain structures*, Ctrl+Alt+B): white matter, cortex, ventricles, thalamus, caudate, putamen + pallidum,
+  hippocampus + amygdala, accumbens + ventral DC, cerebellum and brain stem as 3D segments (the outer ones
+  see-through), also drawn on the slices. A small neural network does it on this computer, nothing uploaded:
+  MeshNet "MindMap" of [brainchop](https://github.com/neuroneural/brainchop-models) (MIT, weights by Sergey Plis,
+  `dcv/models/BRAIN_MODELS_LICENSE.txt`), trained on synthetic images, so a 3D T1 works best and T2 / FLAIR work too.
+  The series is put on a 256 mm cube at 1 mm, the network runs there with numpy on every processor core, the labels go
+  back to the series: about 50 s on a 4-core i3 for a 192 × 256 × 256 MPRAGE, ~2 GB of memory; once per series. The
+  network knows healthy brains only: a tumour gets the label of what it looks like. Grow the tumour from a seed (its
+  own segment): it takes its voxels from the structures, and gives them back when deleted. Around a tumour, oedema or
+  a resection cavity the labels are less reliable. **With the arteries and veins**: *⇄ Combine* in the head series'
+  3D (or *◉ Brain structures with these vessels* in the arteries + veins' 3D) puts the brain of the study's 3D T1 on
+  the vessels' grid by patient coordinates: the TOF's arteries and the phase contrast's veins stay a volume, the
+  structures are surfaces around them (~12 s once the brain is done).
+- **MR veins of one contrast T1** (desktop, experimental; *◉ Veins (sinuses) of this contrast T1* in the 3D preset
+  list of a gradient-echo 3D T1 after contrast: MPRAGE, BRAVO / FSPGR, VIBE, T1 FFE / TFE): without a venography, the
+  dural sinuses and the larger veins as one segment. After contrast arteries and veins are equally bright, so they are
+  told apart by where they run: two trees grow along the bright vessels near the brain and compete for them, veins
+  from the thick vessels outside the brain high up and behind the brain stem, arteries from the basal cisterns and the
+  Sylvian fissures (placed by the brain structures, which run first). On a head whose TOF and phase contrast give the
+  answer: 77 % of the veins found, 83 % of what is called a vein is one (the sinuses almost all); the arteries the same
+  way only ~70 %, so they are not shown (that needs an atlas of MR vessels, as the CT one). An enhancing tumour is
+  bright too: grow it from a seed first, it is left out. A spin-echo T1 (SPACE, Cube, VISTA, SE) is refused: flowing
+  blood is dark on it (flow void).
 - **Bone colour lock**: the bone area is coloured only by bone curves, so vessels or a tumour with the same HU as the
   edge of bone keep their own colour. Bone is told from vessels by density, not by one threshold: an artery or an
   aneurysm above 500 HU on a CTA stays a vessel, even touching bone. The masks are found on a ~1 mm grid, but the edge
@@ -446,6 +487,10 @@ dcv/
   vr_window.py          3D window: curve editor, segmentation, snapshots
   volume_view.py        3D rendering, crop, scalpel, 3D measurements
   tf_model.py           colour curves and presets
+  mr.py                 MR in 3D: kind of sequence, the series' own levels, vessels of an MR angiography,
+                        TOF arteries + phase-contrast veins on one grid
+  brain.py              MR brain structures: the brainchop MeshNet network run with numpy (models/)
+  mr_split.py           veins of one contrast T1: bright vessels, two competing trees seeded by the brain
   tf_editor.py          curve editor widget
   segment.py            per-series state, bone lock, region growing
   phases.py             arterial and venous series of a CTA: arteries, veins, bone
