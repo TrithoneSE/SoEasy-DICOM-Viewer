@@ -81,6 +81,10 @@
 - **CT venography** — the dural sinuses, cortical and deep veins in blue over a faint brain and skull, arteries hidden.
 - **Segmentation** — click a lesion, get a 3D surface and its volume in ml; tune what enters it with two handles
   over its histogram, refine with a brush; export STL. The web version segments the same way (no brush or STL yet).
+- **Brain structures in 3D** — white matter, cortex, ventricles, thalamus, caudate, putamen + pallidum, hippocampus +
+  amygdala, accumbens + ventral DC, cerebellum and brain stem from one MR (T1, T2, FLAIR) or a plain head CT, in under a
+  minute, shown all at once in 3D (each with its own opacity) and in 2D and MPR; on an MR study with them, the
+  TOF's arteries and the phase contrast's veins run through them.
 - **3D tools** — crop box, scalpel, 3D measurements, snapshots and fly-through movies (animated GIF).
 - **DSA** for X-ray angiography runs: mask from the scanner or any frame, manual and automatic pixel shift, cine at
   the run's own frame rate.
@@ -113,6 +117,11 @@ All images below come from real clinical studies shown in the viewer's anonymous
 | **Bone lock from the plain scan** — a CTA from above, vault cut away: the aneurysm and its ICA on the clinoid stay whole and red, the skull base stays white. | **Arteries and veins on one series** — a routine contrast head CT of a child: the vessel atlas and two trees colour the sinuses and jugular blue, the carotids and the circle of Willis red. |
 | <img src="docs/media/3d-venography.png" height="420" alt="CT venography from above: sinuses and cortical veins in blue inside a faint skull"> | <img src="docs/media/collage.png" height="420" alt="Collage of a head CT: 25 axial slices every 5 mm in one image, patient shown as Anonymous"> |
 | **CT venography** — the same study from above: superior sagittal sinus, cortical and deep veins, no arteries. | **Collage** — a head CT as one 5 × 5 image, one slice every 5 mm, in the anonymous display mode. |
+
+| | | |
+|---|---|---|
+| <img src="docs/media/3d-brain-mr.png" height="300" alt="Brain structures of an MR head in 3D: cortex and white matter see-through, ventricles, deep grey nuclei, hippocampus, cerebellum and brain stem in colour"> | <img src="docs/media/3d-brain-ct.png" height="300" alt="Brain structures of a plain head CT in 3D with large ventricles in blue"> | <img src="docs/media/3d-brain-vessels.png" height="300" alt="MR brain structures with the TOF arteries in red and the phase-contrast veins in blue"> |
+| **MR brain structures** — from a 3D T1: cortex and white matter see-through, ventricles, deep grey nuclei, hippocampus, cerebellum and brain stem. | **CT brain structures** (experimental) — the same from a plain head CT, here with enlarged ventricles. | **Brain with its vessels** — the MR structures with the TOF's arteries (red) and the phase contrast's veins (blue) of the same study. |
 
 ## What's new in 1.0.7
 
@@ -181,9 +190,12 @@ from a laptop was 20–80× slower on an iPhone.
 | Arteries / veins (both phases or vessel atlas), CT venography | ✅ | ✅ (on a phone from one series: a phone does not read a CTA's other phase) |
 | Tumour segmentation: seed (Ctrl+click), automatic range, anti-leak, range editor over the histogram, volume in ml, shown in 2D, MPR, collage and 3D | ✅ | ✅ (up to 4 segments in 3D; thin-pixel series on a halved grid on phones) |
 | Segmentation: *smooth noise first*, range from a tolerance / manual range / colour curve / crop box, brush, STL export | ✅ | — |
-| Brain structures of an MR head | ✅ | ✅ on a computer (Mac, PC, Linux; ~45 s, 99.98 % the same labels); not on an iPhone / iPad |
-| Brain structures of a CT head (experimental) | ✅ | ✅ on a computer (Mac, PC, Linux; ~1 min, the same labels); not on an iPhone / iPad: too little memory for a page |
-| Measurements | all 2D and 3D tools | 2D and MPR length, open polygon, angle, Cobb, ellipse ROI, movable captions; 3D length |
+| MR in 3D: presets of its own, TOF arteries + phase-contrast veins in one view | ✅ | ✅ |
+| Brain structures of an MR head | ✅ (~25 s) | ✅ on a computer (Mac, PC, Linux; ~45 s, 99.98 % the same labels); not on an iPhone / iPad |
+| Brain structures of a CT head (experimental) | ✅ (graphics card or processor, 20-40 s) | ✅ on a computer (Mac, PC, Linux; ~1 min, the same labels); not on an iPhone / iPad: too little memory for a page |
+| Brain structures in 3D: all at once, opacity per structure, shown in 2D and MPR | ✅ | ✅ |
+| Brain structures with the TOF / phase-contrast vessels; sinuses of a contrast 3D T1 (experimental) | ✅ | — |
+| Measurements | all 2D and 3D tools | 2D and MPR length, open polygon, angle, Cobb, ellipse ROI; 3D length; all with movable captions |
 | Snapshot movies (GIF), snapshot files | ✅ | — |
 | DTI, fusion, anonymous display, DICOM tags | ✅ | — |
 | Archives | .zip, .rar, .7z, .tar | .zip |
