@@ -7,6 +7,9 @@ __pycache__/
 *.pyc
 tests/out/
 selftest*.txt
+# the CT brain model: too large for the repository, made by tools/build_synthseg_model.py
+dcv/models/*.onnx
+!dcv/models/brain_mindmap16.onnx
 
 # Never commit patient data. Only the synthetic studies in samples/ belong in the repository.
 *.dcm

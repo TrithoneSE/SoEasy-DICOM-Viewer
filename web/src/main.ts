@@ -5,6 +5,8 @@ import { makeThumbnail } from "./dicom/thumb";
 import { openSeries, Volume } from "./dicom/volume";
 import { ICONS } from "./icons";
 import { fmtMl } from "./seg/segment";
+import { brainMl, crashedBefore, isComputer, MIN_BRAIN_ML, segmentCt, suitable as ctBrainSuitable, type BrainResult } from "./seg/brainct";
+import { segmentMr, suitable as mrBrainSuitable } from "./seg/brainmr";
 import { SegmentPanel } from "./seg/panel";
 import { Layer, Segments, type Segment } from "./seg/segments";
 import { openCollage } from "./view/collage";
@@ -113,7 +115,7 @@ button("length", "Measure", "Length, open polygon, ellipse ROI, angle, Cobb angl
 });
 button("seed", "Seed", "Seed segmentation: tap inside a lesion (or Ctrl + click with any tool). The segment shows in 2D, MPR and 3D with its volume", (b) => {
   const v = currentVolume();
-  const list = segs.list(v);
+  const list = segs.list(v).filter((s) => !s.brain);
   if (!list.length && mode !== "3d") {
     armSeed();
     return;
@@ -126,6 +128,51 @@ button("seed", "Seed", "Seed segmentation: tap inside a lesion (or Ctrl + click 
   const v = currentVolume();
   b.disabled = !v || (mode === "3d" ? !segs.list(v).length : !mprAvailable());
   b.classList.toggle("on", !b.disabled && mode !== "3d" && vp.tool === "seed");
+});
+/** The brain structures can run on this series here (a CT or MR head, a computer, the model in this build). */
+function brainSuitable(v: Volume): boolean {
+  return (__CT_BRAIN__ && ctBrainSuitable(v)) || (__MR_BRAIN__ && mrBrainSuitable(v));
+}
+button("brain", "Brain", "Brain structures of an MR or CT head (computers only; the CT one experimental): white matter, cortex, ventricles, deep grey nuclei, cerebellum, brain stem. The desktop app's networks, run in this browser; nothing is uploaded", (b) => {
+  const v = currentVolume();
+  if (!v) return;
+  const list = segs.list(v).filter((s) => s.brain);
+  if (!list.length) {
+    void runBrain(v);
+    return;
+  }
+  showMenu(b, [
+    ["Show all", () => list.forEach((s) => segs.setVisible(s, true))],
+    ["Hide all", () => list.forEach((s) => segs.setVisible(s, false))],
+    null,
+    ...list.map((s): MenuItem => [`${s.visible ? "✓ " : " "}${s.name} · ${fmtMl(s.ml)}`, () => segs.setVisible(s, !s.visible)]),
+    null,
+    ["Remove the brain structures", () => segs.clearBrain(v)],
+  ]);
+  // each structure's opacity in 3D, under its line (the desktop's to start with: the outer ones see-through)
+  const rows = [...$("menu").querySelectorAll("button")].slice(2, 2 + list.length);
+  rows.forEach((row, i) => {
+    const s = list[i];
+    const box = document.createElement("label");
+    box.className = "opacity";
+    box.title = `Opacity of ${s.name} in 3D`;
+    const r = Object.assign(document.createElement("input"), { type: "range", min: "5", max: "100", step: "5" });
+    r.value = String(Math.round(s.brain!.opacity * 100));
+    const out = document.createElement("span");
+    out.textContent = `3D ${r.value} %`;
+    r.addEventListener("input", () => {
+      s.brain!.opacity = Number(r.value) / 100;
+      out.textContent = `3D ${r.value} %`;
+      sync3dSegments(false);
+    });
+    box.append(r, out);
+    row.after(box);
+  });
+}, (b) => {
+  const v = currentVolume();
+  b.style.display = (__CT_BRAIN__ || __MR_BRAIN__) && isComputer() ? "" : "none";
+  b.disabled = !v || brainBusy || !brainSuitable(v);
+  b.classList.toggle("on", !!v && segs.list(v).some((s) => s.brain));
 });
 button("presets", "Window", "W/L presets, auto window, invert", (b) => {
   const items: MenuItem[] = [];
@@ -295,6 +342,40 @@ async function placeSeed(view: Viewport, voxel: [number, number, number]) {
   }
   toast(`${seg.name}: ${fmtMl(seg.ml)} (${Math.round(performance.now() - t0)} ms). Drag the handles to change what enters it`);
   segPanel.open(v, seg, performance.now() - t0);
+}
+
+// ================================================================== brain structures (seg/brainct.ts, seg/brainmr.ts)
+let brainBusy = false;
+let lastBrain: BrainResult | null = null;
+async function runBrain(v: Volume) {
+  if (crashedBefore() && !confirm("The last time the brain structures ran in this browser, the page closed before they were " +
+    "done (not enough memory). Try again? Close other tabs first.")) return;
+  brainBusy = true;
+  refresh();
+  try {
+    if (!v.complete) {
+      progress(v.readyCount, v.n, "Loading all images…");
+      const poll = window.setInterval(() => progress(v.readyCount, v.n, "Loading all images…"), 200);
+      await v.want(Array.from({ length: v.n }, (_, k) => k));
+      clearInterval(poll);
+    }
+    const say = (text: string, f?: number) => progress(0, 0, f === undefined ? text : `${text} ${Math.round(f * 100)} %`);
+    const r = await (v.modality === "CT" ? segmentCt(v, say) : segmentMr(v, say));
+    lastBrain = r;
+    if (brainMl(r.list, v.spacing) < MIN_BRAIN_ML) {
+      toast("The network found no whole brain in this series: it needs the head, or most of the brain.", 7000);
+      return;
+    }
+    segs.setBrain(v, r.list);
+    toast(`Brain structures in ${Math.round(r.totalMs / 1000)} s (the network ${Math.round(r.netMs / 1000)} s). Brain shows or hides each one`, 6000);
+    if (r.warn) alert(r.warn);
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 9000);
+  } finally {
+    brainBusy = false;
+    hideProgress();
+    refresh();
+  }
 }
 
 function setTool(t: Tool) {
@@ -690,9 +771,14 @@ function masksOf(list: Segment[]): SegmentMask[] {
 function sync3dSegments(fast: boolean) {
   const v = view3d;
   if (!v?.vol || mode !== "3d") return;
-  const masks = masksOf(segs.list(v.vol));
+  const all = segs.list(v.vol);
+  const masks = masksOf(all.filter((s) => !s.brain));
   v.setSegments(masks, fast);
   if (masks.length > MAX_SEGMENTS_3D) toast(`3D shows the first ${MAX_SEGMENTS_3D} segments; hide one to see another`);
+  // brain structures: all at once, the cortex and white matter see-through (vr/brain3d.ts)
+  const brain = all.filter((s) => s.brain && s.grown);
+  v.setBrain(brain.map((s) => `${s.id}.${s.rev}`).join(","), brain.map((s) => ({ grown: s.grown! })),
+    brain.map((s) => ({ color: s.color, opacity: s.visible ? s.brain!.opacity : 0 })));
 }
 segs.onChanged = () => {
   for (const v of [...views2d, ...mprViews]) v.requestRender();
@@ -1634,7 +1720,7 @@ if (import.meta.env.PROD && "serviceWorker" in navigator) {
 // ================================================================== dev: test data and a handle for automated checks
 if (import.meta.env.DEV) {
   (window as unknown as { __dcv: unknown }).__dcv = {
-    boneAndVessels, forceGridStep, segs, segPanel, get vp() { return vp; }, get vp2d() { return vp2d; }, views2d, cellSeries, linker, setLayout, get cells() { return cells; }, mprViews, get mpr() { return mpr; }, state, openFiles, totalBytes, openMpr, setMode,
+    boneAndVessels, forceGridStep, segs, segPanel, get lastBrain() { return lastBrain; }, get vp() { return vp; }, get vp2d() { return vp2d; }, views2d, cellSeries, linker, setLayout, get cells() { return cells; }, mprViews, get mpr() { return mpr; }, state, openFiles, totalBytes, openMpr, setMode,
     open3d, get view3d() { return view3d; }, get editor() { return editor; },
   };
   const q = new URLSearchParams(location.search).get("testdata");

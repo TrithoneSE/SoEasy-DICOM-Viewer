@@ -40,7 +40,7 @@
 
 - [Highlights](#highlights)
 - [Screenshots](#screenshots)
-- [What's new in 1.0.6](#whats-new-in-106)
+- [What's new in 1.0.7](#whats-new-in-107)
 - [Download and install](#download-and-install)
 - [Web version](#web-version)
 - [System requirements](#system-requirements)
@@ -114,23 +114,19 @@ All images below come from real clinical studies shown in the viewer's anonymous
 | <img src="docs/media/3d-venography.png" height="420" alt="CT venography from above: sinuses and cortical veins in blue inside a faint skull"> | <img src="docs/media/collage.png" height="420" alt="Collage of a head CT: 25 axial slices every 5 mm in one image, patient shown as Anonymous"> |
 | **CT venography** — the same study from above: superior sagittal sinus, cortical and deep veins, no arteries. | **Collage** — a head CT as one 5 × 5 image, one slice every 5 mm, in the anonymous display mode. |
 
-## What's new in 1.0.6
+## What's new in 1.0.7
 
-- **Videos of DSA runs**: *Video* (Ctrl+Shift+E, also in the cine bar and the DSA menu) writes the frames of a run as
-  an MP4 (H.264, plays in PowerPoint, phones and browsers) or an animated GIF, as shown: window, DSA subtraction,
-  colour map. **Videos of all runs** (Ctrl+Alt+E) writes one video per run of the study in one go — subtracted,
-  original or both; runs the console subtracted already are written as they are. On the web the videos come in one
-  .zip.
-- **DSA runs exported as pictures** (`…Seq10.Ser5.Img30.jpg` from the angiography console, in a folder or a .zip) open
-  as runs: one entry per sequence, planes A / B, patient and study from the file name, subtraction with the right
-  polarity; they play at 10 frames/s (pictures carry no frame time).
-- **Enhanced MR (multiframe)** keeps its pixel spacing, slice order and orientation from the per-frame data: a
-  TOF / MPRAGE volume no longer looks squashed in 3D, and sagittal / coronal acquisitions are placed correctly.
-- **Version shown everywhere** (title bar, status bar, start screen, *Help → About* with *Copy version*; on the web
-  the start screen, toolbar and About) — quote it when reporting a problem.
-- **Updates**: the desktop program tells you when a newer release is on GitHub and, for the installed version,
-  downloads the installer, checks its SHA-256 and installs it silently (*Help → Check for updates*). The web
-  version opens the newest version whenever it is online and the copy on the device when offline.
+- **Brain structures of an MR head**: white matter, cortex, ventricles, deep grey nuclei, hippocampus + amygdala,
+  cerebellum and brain stem as 3D segments from a T1 (T2 / FLAIR work too), by brainchop's MeshNet (*◉ Brain
+  structures* in an MR head's 3D preset list, Ctrl+Alt+B). The desktop runs it in about 25 s; the web version on a
+  computer in about 45 s, with the same labels in 99.98 % of the brain.
+- **Brain structures of a CT head** (experimental): the same structures from a plain head CT by SynthSeg-robust 2.0,
+  on the graphics card or the processor; on the web on a computer (about a minute). A quality check warns when the
+  brain stem or the cerebellum is lost.
+- **MR in 3D**: presets of its own for an MR series; a TOF's arteries and a phase contrast's veins combined in one 3D;
+  the brain structures with these vessels; the sinuses of a contrast 3D T1 without a venography (experimental).
+- **Web 3D**: all brain structures shown at once, each with its own 3D opacity (*Brain* menu); the caption of a 3D
+  length can be dragged aside, with a line back to the measurement.
 
 ## Download and install
 
@@ -185,6 +181,8 @@ from a laptop was 20–80× slower on an iPhone.
 | Arteries / veins (both phases or vessel atlas), CT venography | ✅ | ✅ (on a phone from one series: a phone does not read a CTA's other phase) |
 | Tumour segmentation: seed (Ctrl+click), automatic range, anti-leak, range editor over the histogram, volume in ml, shown in 2D, MPR, collage and 3D | ✅ | ✅ (up to 4 segments in 3D; thin-pixel series on a halved grid on phones) |
 | Segmentation: *smooth noise first*, range from a tolerance / manual range / colour curve / crop box, brush, STL export | ✅ | — |
+| Brain structures of an MR head | ✅ | ✅ on a computer (Mac, PC, Linux; ~45 s, 99.98 % the same labels); not on an iPhone / iPad |
+| Brain structures of a CT head (experimental) | ✅ | ✅ on a computer (Mac, PC, Linux; ~1 min, the same labels); not on an iPhone / iPad: too little memory for a page |
 | Measurements | all 2D and 3D tools | 2D and MPR length, open polygon, angle, Cobb, ellipse ROI, movable captions; 3D length |
 | Snapshot movies (GIF), snapshot files | ✅ | — |
 | DTI, fusion, anonymous display, DICOM tags | ✅ | — |
@@ -198,8 +196,8 @@ The web version's details are in [`web/README.md`](web/README.md).
 |---|---|---|
 | Windows | 10 or 11, 64-bit | 11, 64-bit |
 | Memory | 4 GB | 8 GB or more for large CT studies in 3D |
-| Graphics | none (software rendering) | any GPU with OpenGL 3.2+ (Intel HD, AMD, NVIDIA) |
-| Disk | 300 MB | |
+| Graphics | none (software rendering) | any GPU with OpenGL 3.2+ (Intel HD, AMD, NVIDIA); DirectX 12 for the CT brain structures on the GPU |
+| Disk | 500 MB | |
 
 On a PC without a working graphics driver — a virtual machine, a remote session, a very old office PC — the
 viewer switches to software OpenGL by itself: every feature works, 3D is rendered by the processor and is
@@ -284,14 +282,31 @@ slower (the 3D view then uses half resolution for large volumes). The Start-menu
   see-through), also drawn on the slices. A small neural network does it on this computer, nothing uploaded:
   MeshNet "MindMap" of [brainchop](https://github.com/neuroneural/brainchop-models) (MIT, weights by Sergey Plis,
   `dcv/models/BRAIN_MODELS_LICENSE.txt`), trained on synthetic images, so a 3D T1 works best and T2 / FLAIR work too.
-  The series is put on a 256 mm cube at 1 mm, the network runs there with numpy on every processor core, the labels go
-  back to the series: about 50 s on a 4-core i3 for a 192 × 256 × 256 MPRAGE, ~2 GB of memory; once per series. The
+  The series is put on a 256 mm cube at 1 mm, the network runs there with onnxruntime on every processor thread
+  (`dcv/models/brain_mindmap16.onnx`, made from the same weights by `tools/build_mindmap_onnx.py`; numpy runs it where
+  onnxruntime is missing), the labels go back to the series: about 25 s on a 4-core i3 for a 192 × 256 × 256 MPRAGE
+  (50 s with numpy; the same labels in 99.98 % of the brain), ~3 GB of memory while it runs; once per series. The
   network knows healthy brains only: a tumour gets the label of what it looks like. Grow the tumour from a seed (its
   own segment): it takes its voxels from the structures, and gives them back when deleted. Around a tumour, oedema or
   a resection cavity the labels are less reliable. **With the arteries and veins**: *⇄ Combine* in the head series'
   3D (or *◉ Brain structures with these vessels* in the arteries + veins' 3D) puts the brain of the study's 3D T1 on
   the vessels' grid by patient coordinates: the TOF's arteries and the phase contrast's veins stay a volume, the
   structures are surfaces around them (~12 s once the brain is done).
+- **CT brain structures** (desktop, experimental; *◉ Brain structures (experimental)* in a CT head's 3D preset list,
+  also Ctrl+Alt+B): the same structures from a plain head CT, by
+  [SynthSeg-robust 2.0](https://github.com/BBillot/SynthSeg) (B. Billot et al., PNAS 2023; Apache-2.0,
+  `dcv/models/SYNTHSEG_LICENSE.txt`) in its CT mode: three U-Nets in a row, run with onnxruntime on the graphics card
+  (DirectML, any DirectX 12 card) or, without one, on the processor. Only a box around the brain is computed (1 mm,
+  ~160 × 192 × 160): about 20 s on a GTX 1650, 30-40 s on 8 processor cores, once per series. On 23 adult head CTs
+  (GE, Siemens, Hitachi, Toshiba): 16 right, 4 usable with errors (large lesions, a craniotomy), 3 wrong (noisy 2.5 mm
+  Hitachi scans, a Toshiba FC68 one with a noisy posterior fossa); a quality check warns when the brain stem or the
+  cerebellum is lost, which caught all of those. Trained on adult brains: a child's are less reliable. The model
+  (58 MB: 8-bit weights, whose labels agree with the 16-bit ones in 97-99 % of the brain) is too large for the
+  repository: `tools/build_synthseg_model.py` downloads the official weights (checked by SHA-256) and converts them;
+  the installer has it. The web version runs the same model on a computer's processor (*Brain* in its toolbar, about a
+  minute; the same labels as here, checked voxel by voxel). Not on an iPhone or iPad: the network needs ~3 GB at once
+  and Safari closes the page first (an iPhone 17 did); a coarser grid or the head in pieces would fit, but then it
+  loses structures (tested on the 23 CTs: at 1.1-1.25 mm or in 96-128 mm pieces whole structures go).
 - **MR veins of one contrast T1** (desktop, experimental; *◉ Veins (sinuses) of this contrast T1* in the 3D preset
   list of a gradient-echo 3D T1 after contrast: MPRAGE, BRAVO / FSPGR, VIBE, T1 FFE / TFE): without a venography, the
   dural sinuses and the larger veins as one segment. After contrast arteries and veins are equally bright, so they are
@@ -458,6 +473,7 @@ git clone https://github.com/TrithoneSE/SoEasy-DICOM-Viewer.git
 cd SoEasy-DICOM-Viewer
 py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements-lock.txt
+.venv\Scripts\python tools\build_synthseg_model.py  # the CT brain model (downloads 215 MB once)
 .venv\Scripts\python main.py                      # run from source
 .venv\Scripts\python tests\run_all.py             # GUI tests on the synthetic samples
 .venv\Scripts\python packaging\build.py --installer
@@ -489,7 +505,8 @@ dcv/
   tf_model.py           colour curves and presets
   mr.py                 MR in 3D: kind of sequence, the series' own levels, vessels of an MR angiography,
                         TOF arteries + phase-contrast veins on one grid
-  brain.py              MR brain structures: the brainchop MeshNet network run with numpy (models/)
+  brain.py              MR brain structures: the brainchop MeshNet network, onnxruntime (numpy without it; models/)
+  brain_ct.py           CT brain structures (experimental): SynthSeg-robust with onnxruntime, GPU or processor
   mr_split.py           veins of one contrast T1: bright vessels, two competing trees seeded by the brain
   tf_editor.py          curve editor widget
   segment.py            per-series state, bone lock, region growing

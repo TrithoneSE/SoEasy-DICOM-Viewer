@@ -24,6 +24,11 @@ DROP = (
     os.path.join("plugins", "tls"), os.path.join("plugins", "generic"),
     "libcrypto-", "libssl-", "_ssl.pyd", "_hashlib.pyd",          # no network; hashlib falls back to built-ins
     "PIL\\_avif", "PIL\\_webp", "PIL\\_imagingtk",                  # Pillow writes the GIF / PNG movies only
+    # Pillow reads the picture files (dcv/images.py); Qt only saves PNG / JPEG and draws ICO / SVG icons
+    *(os.path.join("imageformats", f) for f in ("qtiff", "qwebp", "qicns", "qtga", "qwbmp", "qpdf", "qgif")),
+    os.path.join("platforms", "qdirect2d"),
+    # onnxruntime's C library for other programs: the Python module carries its own copy of the runtime
+    os.path.join("capi", "onnxruntime.dll"),
 )
 
 a = Analysis(

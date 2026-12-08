@@ -16,6 +16,8 @@ import { boneCurveFrom, buildTable, builtinPresets, copyTF, fitBoneCurves, fitVe
   unchangedBuiltin, usesVeins, type TransferFunction } from "./tf";
 import { defaultPresetName, fitMR, mrLevels, sequenceKind, vesselBits, type MRKind, type MRLevels } from "./mr";
 import { cavity, cavityGrid, MATCH_MIN, plainFor, plainOnVol, thinPlates, thinSkull, venoMasks, type Motion, type VenoMasks } from "./venography";
+import { brainLayers, type BrainLayerInput } from "./brain3d";
+import type { Grown } from "../seg/segment";
 
 // ------------------------------------------------------------------ 4×4 matrices (column-major, as WebGL wants)
 function mul4(a: Float32Array, b: Float32Array): Float32Array {
@@ -143,6 +145,10 @@ const FACES: [number, 0 | 1][] = [[0, 0], [0, 1], [1, 0], [1, 1], [2, 0], [2, 1]
 export interface Measure3D {
   a: V3;
   b: V3;
+  /** The caption dragged away from its place, in screen pixels (none: beside the line). */
+  capOffset?: [number, number];
+  /** Where the caption was last drawn: left, top, width, height in screen pixels. */
+  capBox?: [number, number, number, number];
 }
 
 const dotv = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -327,10 +333,14 @@ export class VRView {
   measures: Measure3D[] = [];
   selectedMeasure: Measure3D | null = null;
   private measureDrag: { m: Measure3D; end: "a" | "b"; created: boolean; orig: [V3, V3] } | null = null;
+  private capDrag: { m: Measure3D; x: number; y: number; off: [number, number] } | null = null;
   private pickTable: { alpha: Float32Array; w: number; h: number; x0: number; x1: number } | null = null;
   /** Milliseconds of the last surface pick (for the report in the about box / checks). */
   lastPickMs = 0;
   private segMasks: SegmentMask[] = [];
+  private brainKey = "";
+  /** Brain structures solid enough to measure on (shown, opacity at least 0.5). */
+  private brainSolid: Grown[] = [];
   /** Auto / Full / Half, and whether Auto must stay at half because memory ran out earlier. */
   resChoice: Resolution = "auto";
   ranOut = false;
@@ -905,7 +915,7 @@ export class VRView {
       data: vol.data, cols: vol.cols, rows: vol.rows, dims: r.dims, start: r.start, f: r.f, spacing: r.spacing, origin: r.origin,
       clipLo: lo, clipHi: hi, bone: this.boneOn ? this.bone : null, vessels: r.vessels, veno: r.veno, hard: r.hard, ct: this.ct, removed: this.removed,
       air: this.ct ? CT_FLOOR : vol.valueRange()[0], blend: this.blend, alpha: T.alpha, alphaW: T.w, alphaH: T.h, x0: T.x0, x1: T.x1,
-      gradMax: RIM_GRAD_MAX, solid: this.segMasks.length ? (px, py, pz) => this.onSegment(px, py, pz) : undefined,
+      gradMax: RIM_GRAD_MAX, solid: this.segMasks.length || this.brainSolid.length ? (px, py, pz) => this.onSegment(px, py, pz) : undefined,
     }, ro, rd);
     this.lastPickMs = performance.now() - t0;
     return p;
@@ -914,7 +924,7 @@ export class VRView {
   private onSegment(px: number, py: number, pz: number): boolean {
     const [sz, sy, sx] = this.vol!.spacing;
     const X = Math.floor(px / sx), Y = Math.floor(py / sy), Z = Math.floor(pz / sz);
-    for (const m of this.segMasks) {
+    for (const m of [...this.segMasks, ...this.brainSolid]) {
       const z = Z - m.off[0], y = Y - m.off[1], x = X - m.off[2];
       if (z >= 0 && y >= 0 && x >= 0 && z < m.dims[0] && y < m.dims[1] && x < m.dims[2] && m.sub[(z * m.dims[1] + y) * m.dims[2] + x]) return true;
     }
@@ -927,6 +937,20 @@ export class VRView {
     if (!this.vol) return;
     const [sz, sy, sx] = this.vol.spacing;
     this.renderer.setSegments(list, [sz, sy, sx], fast);
+    this.requestRender();
+  }
+
+  /** The brain structures (brain3d.ts): their textures are made again only when `key` changes; colours and
+   *  opacities (0 = hidden) in the same order. */
+  setBrain(key: string, list: BrainLayerInput[], colors: { color: [number, number, number]; opacity: number }[]): void {
+    if (!this.vol) return;
+    if (key !== this.brainKey) {
+      this.brainKey = key;
+      const [sz, sy, sx] = this.vol.spacing;
+      this.renderer.setBrain(list.length ? brainLayers(list, [sz, sy, sx]) : null);
+    }
+    this.renderer.setBrainColors(colors);
+    this.brainSolid = list.filter((_, k) => colors[k].opacity >= 0.5).map((b) => b.grown);
     this.requestRender();
   }
 
@@ -1164,6 +1188,18 @@ export class VRView {
         this.cropDrag = { ...f, x, y };
         return;
       }
+      // a caption can be dragged out of the way with any tool (as in 2D)
+      const c = [...this.measures].reverse().find((m) => {
+        const b = m.capBox;
+        return b && x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3];
+      });
+      if (c) {
+        this.selectedMeasure = c;
+        this.capDrag = { m: c, x, y, off: c.capOffset ?? [0, 0] };
+        this.drawOverlay();
+        this.onChange();
+        return;
+      }
       if (this.tool !== "scalpel") {
         const h = this.hitMeasure(x, y, e.pointerType !== "mouse");
         if (h) {
@@ -1195,6 +1231,7 @@ export class VRView {
     }
     if (this.pointers.size === 2) {
       this.cropDrag = null;
+      this.capDrag = null;
       this.cancelMeasureDrag();
       this.lasso = null;                                   // a second finger: zoom / pan instead of cutting
       this.drawOverlay();
@@ -1232,6 +1269,12 @@ export class VRView {
       this.dragFace(x, y);
       return;
     }
+    if (this.capDrag) {
+      const c = this.capDrag;
+      c.m.capOffset = [c.off[0] + x - c.x, c.off[1] + y - c.y];
+      this.drawOverlay();
+      return;
+    }
     if (this.measureDrag) {
       const p = this.pick(x, y);
       if (p) this.measureDrag.m[this.measureDrag.end] = p;     // off the surface: the point waits where it was
@@ -1257,6 +1300,7 @@ export class VRView {
     this.pointers.delete(e.pointerId);
     if (this.pointers.size === 0) {
       this.cropDrag = null;
+      this.capDrag = null;
       this.finishMeasureDrag();
       const lasso = this.lasso;
       this.lasso = null;
@@ -1415,7 +1459,10 @@ export class VRView {
     ctx.textBaseline = "alphabetic";
     for (const m of this.measures) {
       const a = this.screenOfMm(m.a, W, H), b = this.screenOfMm(m.b, W, H);
-      if (!a || !b) continue;
+      if (!a || !b) {
+        m.capBox = undefined;
+        continue;
+      }
       const col = m === this.selectedMeasure ? "#7DB6F5" : "#FFD24A";
       ctx.strokeStyle = col;
       ctx.lineWidth = 1.6;
@@ -1430,7 +1477,21 @@ export class VRView {
       }
       const t = fmtLen(Math.hypot(...sub(m.a, m.b)));
       const w = ctx.measureText(t).width + 8;
-      const x = Math.max(2, Math.min(W - w - 2, (a[0] + b[0]) / 2 + 8)), y = Math.max(2, Math.min(H - 22, (a[1] + b[1]) / 2 - 10));
+      let x = Math.max(2, Math.min(W - w - 2, (a[0] + b[0]) / 2 + 8)), y = Math.max(2, Math.min(H - 22, (a[1] + b[1]) / 2 - 10));
+      if (m.capOffset) {
+        // moved by hand: stays inside the view, with a thin line back to the middle of the length
+        const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+        x = Math.max(2, Math.min(W - w - 2, x + m.capOffset[0]));
+        y = Math.max(2, Math.min(H - 22, y + m.capOffset[1]));
+        ctx.setLineDash([3, 3]);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(mx, my);
+        ctx.lineTo(Math.max(x, Math.min(x + w, mx)), Math.max(y, Math.min(y + 20, my)));
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      m.capBox = [x, y, w, 20];
       ctx.fillStyle = "rgba(0,0,0,0.6)";
       ctx.fillRect(x, y, w, 20);
       ctx.fillStyle = col;
@@ -1453,6 +1514,8 @@ export class VRView {
   dispose(): void {
     this.renderer.release();
     this.renderer.releaseSegments();
+    this.brainKey = "";
+    this.brainSolid = [];
     this.renderer.vessels = null;
     this.renderer.veno = null;
     this.vessels = null;

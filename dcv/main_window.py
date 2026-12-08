@@ -420,6 +420,7 @@ class MainWindow(QMainWindow):
         os.makedirs(APPDIR, exist_ok=True)
         self.series = {}
         self._brain_cache = {}      # uid -> brain.structure_index of a series (the network runs once per series)
+        self._brain_warn = {}       # uid -> brain_ct.quality's warning, shown once with the structures
         self._echo = {}             # uid -> mr_split.echo_kind (gradient / spin echo, read once)
         self._mr_kinds = {}         # uid -> mr.sequence_kind of an MR series (read once, for the 3D preset list)
         self.seed_panel = None
@@ -567,10 +568,11 @@ class MainWindow(QMainWindow):
                                   lambda: self.open_mr_vessels(),
                                   "Ctrl+Alt+3", "3D of the arteries of a time-of-flight angiography (red) and the veins of a "
                                   "phase-contrast venography (blue) of this study, on one grid", "3d")
-        self.act_brain = act("Brain", "MR brain structures (white matter, cortex, ventricles...)...",
+        self.act_brain = act("Brain", "Brain structures (MR; CT experimental: white matter, cortex, ventricles...)...",
                              lambda: self.open_brain(), "Ctrl+Alt+B",
                              "White matter, cortex, ventricles, deep grey nuclei, cerebellum and brain stem of an MR "
-                             "head as 3D segments (a neural network, on this computer)", "3d")
+                             "head, or (experimental) of a CT head, as 3D segments (a neural network, on this "
+                             "computer)", "3d")
         self.act_fusion = act("Fusion", "Fusion (overlay series)...", self.open_fusion, "Ctrl+U",
                               "Overlay another series (e.g. FLAIR / FA / color FA on T1) on the active viewport",
                               "fusion")
@@ -977,7 +979,7 @@ class MainWindow(QMainWindow):
             finally:
                 if own:
                     busy.close()
-            if state.vol.modality == "MR":
+            if state.vol.modality in ("MR", "CT"):
                 w.combine = self._combine_entries
                 w._load_preset_list()
             w.tfChanged.connect(self._on_tf_changed)
@@ -1182,8 +1184,14 @@ class MainWindow(QMainWindow):
 
     def _combine_entries(self, st):
         """The end of an MR's 3D preset list: its TOF arteries + phase-contrast veins in one view; in that view, each of
-        the two series alone."""
+        the two series alone. A CT head's: its brain structures (experimental)."""
         uid = st.vol.uid
+        if st.vol.modality == "CT":
+            from . import brain_ct
+            if not brain_ct.suitable(st.vol):
+                return []
+            return [("◉ Brain structures (experimental): white matter, cortex, ventricles..."
+                     + ("" if self._brain_known(uid) else " (under a minute)"), lambda: self.open_brain(st))]
         if uid.startswith("mrvessels:"):
             out = []
             for u, what in zip(uid.split(":")[1:3], ("arteries", "veins")):
@@ -1193,7 +1201,7 @@ class MainWindow(QMainWindow):
                                 lambda i=info: self._load(i, lambda s: self.vr_window(s).raise_())))
             src = self._brain_source(st) if st.brain_index is None else None
             if st.brain_index is not None or src is not None:
-                wait = "" if st.brain_index is not None or self._brain_known(src) else ", about a minute"
+                wait = "" if st.brain_index is not None or self._brain_known(src) else ", under a minute"
                 frm = f" (from {self.series[src].description}{wait})" if src else ""
                 out.append((f"◉ Brain structures with these vessels{frm}...", lambda: self.open_brain(st)))
             return out
@@ -1203,7 +1211,7 @@ class MainWindow(QMainWindow):
         from . import brain
         if brain.suitable(st.vol, st.mr_kind):
             out.append(("◉ Brain structures: white matter, cortex, ventricles..."
-                         + ("" if st.brain_index is not None or self._brain_known(st.vol.uid) else " (about a minute)"),
+                         + ("" if st.brain_index is not None or self._brain_known(st.vol.uid) else " (about half a minute)"),
                          lambda: self.open_brain(st)))
             if self._veins_offered(st):
                 out.append(("◉ Veins (sinuses) of this contrast T1, experimental..."
@@ -1315,7 +1323,8 @@ class MainWindow(QMainWindow):
         return best[1] if best else None
 
     def open_brain(self, st=None, source=None):
-        """Brain structures of an MR head (brain.segment, about a minute the first time) as segments in its 3D window.
+        """Brain structures of an MR head (brain.segment, about half a minute the first time), or of a CT head (brain_ct,
+        experimental, under a minute), as segments in its 3D window.
         Segments that are not brain structures (a tumour grown from a seed) keep their voxels (_brain_segments). In the
         3D of a study's arteries + veins: the brain of series `source` (else _brain_source) put on that grid, the
         vessels staying a volume."""
@@ -1324,7 +1333,16 @@ class MainWindow(QMainWindow):
         if st is None:
             return
         fused = st.vol.uid.startswith("mrvessels:")
-        if fused and st.brain_index is None:
+        ct = st.vol.modality == "CT"
+        if ct and st.brain_index is None:
+            from . import brain_ct
+            ok, why = brain_ct.available()
+            if not brain_ct.suitable(st.vol) or not ok:
+                QMessageBox.information(self, "Brain structures", why if brain_ct.suitable(st.vol) else
+                                        "This needs a CT of the head (the whole brain, or most of it), or an MR of "
+                                        "the head.")
+                return
+        elif fused and st.brain_index is None:
             source = source or self._brain_source(st)
             if source is None or source not in self.series:
                 QMessageBox.information(self, "Brain structures", "This study has no MR series of the head to take "
@@ -1374,8 +1392,13 @@ class MainWindow(QMainWindow):
         w.statusBar().showMessage(
             ("Brain structures with the arteries and veins (the volume); the ones outside the vessels' box are cut. "
              if fused else "'Hide volume' shows the head again. ")
-            + "From a network trained on healthy brains: around a tumour, oedema or a resection cavity they are less "
-            "reliable. Grow the tumour from a seed (Segment tab): it takes its voxels from them.", 20000)
+            + ("Experimental on CT (SynthSeg-robust, trained on adult brains): less reliable in children, on noisy "
+               "scans and " if ct else "From a network trained on healthy brains: less reliable ")
+            + "around a tumour, oedema or a resection cavity. Grow the tumour from a seed (Segment tab): it takes its "
+            "voxels from them.", 20000)
+        warn = self._brain_warn.pop(st.vol.uid, None)
+        if warn:
+            QMessageBox.warning(w, "Brain structures", warn)
 
     def _brain_index_of(self, st, busy):
         """brain.structure_index of a series: cached, else by the network (busy shows its steps). None, after telling
@@ -1383,7 +1406,14 @@ class MainWindow(QMainWindow):
         from . import brain
         idx = st.brain_index if st.brain_index is not None else self._brain_cache.get(st.vol.uid)
         if idx is None:
-            lab = busy.run("Starting...", brain.segment, st.vol, None, busy.note)
+            if st.vol.modality == "CT":
+                from . import brain_ct
+                lab = busy.run("Starting...", brain_ct.segment, st.vol, busy.note)
+                warn = brain_ct.quality(lab, st.vol.spacing)
+                if warn:
+                    self._brain_warn[st.vol.uid] = warn
+            else:
+                lab = busy.run("Starting...", brain.segment, st.vol, None, busy.note)
             idx = busy.run("Sorting the labels into structures...", brain.structure_index, lab)
             del lab
             if brain.brain_ml(idx, st.vol.spacing) < brain.MIN_BRAIN_ML:

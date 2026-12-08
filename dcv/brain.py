@@ -1,5 +1,7 @@
 """Brain structures of an MR head (white matter, cortex, ventricles, deep grey nuclei, cerebellum, brain stem) by a small
-neural network, run here with numpy: no other runtime, no upload.
+neural network, run here with onnxruntime on the processor (dcv/models/brain_mindmap16.onnx, made from the same
+weights by tools/build_mindmap_onnx.py: ~25 s in all for a 192 x 256 x 256 MPRAGE on a 4-core PC; the labels the numpy
+run's in 99.98 % of the brain), or with numpy where onnxruntime is missing or fails (~50 s there): no upload.
 
 The network is MeshNet "MindMap" of brainchop (neuroneural/brainchop-models, model16chan18cls / model24chan18cls, MIT
 licence, weights by Sergey Plis; see dcv/models/BRAIN_MODELS_LICENSE.txt): 13 dilated 3 × 3 × 3 convolutions (dilations
@@ -22,6 +24,7 @@ N = 256
 DILATIONS = (1, 3, 5, 7, 13, 19, 31, 19, 13, 7, 5, 3, 1)
 MODEL_DIR = os.path.join(os.path.dirname(__file__), "models")
 DEFAULT_MODEL = "brain_mindmap16.npz"
+ONNX_MODEL = "brain_mindmap16.onnx"
 
 # class -> name (brainchop colormap.json order)
 CLASSES = ["Unknown", "Cerebral white matter", "Cerebral cortex", "Lateral ventricle", "Inferior lateral ventricle",
@@ -355,12 +358,50 @@ def run(x, model=None, progress=None, processes=None, rows=4):
             m.unlink()
 
 
+def onnx_path():
+    return os.path.join(MODEL_DIR, ONNX_MODEL)
+
+
+def onnx_available():
+    """The network can run with onnxruntime here (it and the model are installed)."""
+    import importlib.util
+    return importlib.util.find_spec("onnxruntime") is not None and os.path.isfile(onnx_path())
+
+
+def run_onnx(x, threads=None):
+    """Labels (uint8, x's shape) of a normalised conformed volume x with onnxruntime on the processor. The graph has
+    the argmax in it; its GroupNorm statistics are taken 256 values at a time (see tools/build_mindmap_onnx.py).
+    No memory arena: the ~3 GB of activations go back when it returns."""
+    import onnxruntime as ort
+    so = ort.SessionOptions()
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    so.enable_cpu_mem_arena = False
+    so.enable_mem_pattern = False
+    so.log_severity_level = 3
+    # every logical processor: 19 s on a 4-core / 8-thread PC, 24 s with onnxruntime's default (the physical cores)
+    so.intra_op_num_threads = threads or os.cpu_count() or 1
+    session = ort.InferenceSession(onnx_path(), so, providers=["CPUExecutionProvider"])
+    try:
+        return session.run(["labels"], {"image": np.ascontiguousarray(x, np.float32)[None, None]})[0][0]
+    finally:
+        del session
+
+
 def segment(vol, model=None, progress=None, processes=None):
-    """Brain labels (CLASSES) on the series' grid. progress(text) between the steps and per layer."""
+    """Brain labels (CLASSES) on the series' grid. progress(text) between the steps and per layer. With onnxruntime
+    (and no model of its own given) the ONNX network runs, else the numpy one."""
     say = progress or (lambda _t: None)
     say("Putting the series on the network's 1 mm grid...")
     x = normalise(conform(vol))
-    lab = run(x, model, lambda d, t: say(f"Running the network: step {d} of {t}..."), processes)
+    lab = None
+    if model is None and onnx_available():
+        say("Running the network on the processor (about 20 s)...")
+        try:
+            lab = run_onnx(x)
+        except Exception:  # noqa: BLE001 - onnxruntime's errors (out of memory...): the numpy network still runs
+            lab = None
+    if lab is None:
+        lab = run(x, model, lambda d, t: say(f"Running the network: step {d} of {t}..."), processes)
     say("Putting the labels back on the series...")
     del x
     return labels_to_series(vol, lab)

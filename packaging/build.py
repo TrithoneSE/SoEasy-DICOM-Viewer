@@ -53,8 +53,18 @@ def folder_size(path):
     return sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(path) for f in fs)
 
 
+def ct_brain_model():
+    """dcv/models/synthseg_robust_2.0.onnx (CT brain structures): too large for the repository, made from SynthSeg's
+    official weights (downloaded once, checked by SHA-256) unless already there and newer than the tool."""
+    model = os.path.join(ROOT, "dcv", "models", "synthseg_robust_2.0.onnx")
+    tool = os.path.join(ROOT, "tools", "build_synthseg_model.py")
+    if not os.path.isfile(model) or os.path.getmtime(model) < os.path.getmtime(tool):
+        run([sys.executable, tool])
+
+
 def pyinstaller():
     os.makedirs(WORK, exist_ok=True)
+    ct_brain_model()
     nums = [int(x) for x in __version__.split(".")[:3]] + [0]
     with open(os.path.join(WORK, "version_info.txt"), "w", encoding="utf-8") as f:
         f.write(VERSION_INFO.format(v=__version__, v4=", ".join(map(str, nums)), app=APP))

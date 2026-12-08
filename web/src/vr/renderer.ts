@@ -11,6 +11,7 @@ import type { Volume } from "../dicom/volume";
 import { ARTERY, BONE_OFFSET, byVoxel, CT_FLOOR, encodeWith, IN_AREA, KEEP, notVesselHu, VEIN, VEIN_MIN_HU, VEIN_OFFSET, voxelRule, type BoneRegion,
   type VesselMasks } from "./bone";
 import { encodeVeno, type VenoMasks } from "./venography";
+import type { BrainLayers } from "./brain3d";
 
 const VS = `#version 300 es
 out vec2 vNdc;
@@ -56,6 +57,14 @@ uniform vec3 uSegLo[4];
 uniform vec3 uSegSize[4];
 uniform vec3 uSegTexel[4];
 uniform vec3 uSegCol[4];
+uniform int uBrainN;          // brain structures (brain3d.ts): channel k of texture k / 4 = structure k
+uniform sampler3D uBrain0;
+uniform sampler3D uBrain1;
+uniform sampler3D uBrain2;
+uniform vec3 uBrainLo;
+uniform vec3 uBrainSize;
+uniform vec3 uBrainTexel;
+uniform vec4 uBrainCol[12];   // colour, opacity (0: hidden)
 
 float decode(float v) { return v < -2048.0 ? -uBoneOffset - v : v > 10000.0 ? v - ${VEIN_OFFSET.toFixed(1)} : v; }
 
@@ -83,6 +92,20 @@ vec4 segShade(sampler3D s, int i, vec3 q, vec3 rd) {
 #define SEG(i, S) if (uSegN > i) { vec3 q = (p - uSegLo[i]) / uSegSize[i]; \
   if (q.x >= 0.0 && q.y >= 0.0 && q.z >= 0.0 && q.x <= 1.0 && q.y <= 1.0 && q.z <= 1.0 && texture(S, q).r > 0.5) return segShade(S, i, q, rd); }
 
+float brainCh(int k, vec3 q) {
+  vec4 v = k < 4 ? texture(uBrain0, q) : k < 8 ? texture(uBrain1, q) : texture(uBrain2, q);
+  return v[k & 3];
+}
+
+vec3 brainShade(int k, vec3 q, vec3 rd) {
+  vec3 e = uBrainTexel;
+  vec3 g = vec3(brainCh(k, q + vec3(e.x, 0, 0)) - brainCh(k, q - vec3(e.x, 0, 0)),
+                brainCh(k, q + vec3(0, e.y, 0)) - brainCh(k, q - vec3(0, e.y, 0)),
+                brainCh(k, q + vec3(0, 0, e.z)) - brainCh(k, q - vec3(0, 0, e.z))) / (uBrainSize * e);
+  float nl = dot(g, g) > 1e-12 ? abs(dot(normalize(g), rd)) : 1.0;
+  return uBrainCol[k].rgb * (uLight.x + uLight.y * nl) + uLight.z * pow(nl, uLight.w);
+}
+
 vec4 segHit(vec3 p, vec3 rd) {
   SEG(0, uSeg0)
   SEG(1, uSeg1)
@@ -109,9 +132,29 @@ void main() {
   vec4 acc = vec4(0.0);
   float mx = -1e9, mn = 1e9;
   float span = uTFRange.y - uTFRange.x;
+  int brainIn = 0;              // the structures the ray is inside: a surface where it enters one
   for (int i = 0; i < 8192; i++) {
     if (t > tf) break;
     vec3 tc = (ro + rd * t - uOrigin) / uSize;
+    if (uBrainN > 0 && uBlend == 0) {
+      vec3 q = (ro + rd * t - uBrainLo) / uBrainSize;
+      if (q.x >= 0.0 && q.y >= 0.0 && q.z >= 0.0 && q.x <= 1.0 && q.y <= 1.0 && q.z <= 1.0) {
+        vec4 b0 = texture(uBrain0, q), b1 = uBrainN > 4 ? texture(uBrain1, q) : vec4(0.0), b2 = uBrainN > 8 ? texture(uBrain2, q) : vec4(0.0);
+        for (int k = 0; k < 12; k++) {
+          if (k >= uBrainN) break;
+          float bv = k < 4 ? b0[k] : k < 8 ? b1[k - 4] : b2[k - 8];
+          int bit = 1 << k;
+          if (bv <= 0.5) { brainIn &= ~bit; continue; }
+          if ((brainIn & bit) != 0) continue;
+          brainIn |= bit;
+          float op = uBrainCol[k].a;
+          if (op <= 0.0) continue;
+          acc.rgb += (1.0 - acc.a) * op * brainShade(k, q, rd);
+          acc.a += (1.0 - acc.a) * op;
+        }
+        if (acc.a > 0.985) break;
+      } else brainIn = 0;
+    }
     if (uSegN > 0 && uBlend == 0) {
       vec4 sh = segHit(ro + rd * t, rd);
       if (sh.a > 0.5) {
@@ -301,6 +344,8 @@ export class VolumeRenderer {
   mr: { bits: Uint32Array; floor: number; hide: number } | null = null;
   private segs: SegSlot[] = [];
   private segDummy: WebGLTexture | null = null;
+  private brain: { tex: WebGLTexture[]; lo: number[]; size: number[]; texel: number[]; n: number; bytes: number } | null = null;
+  private brainCol = new Float32Array(48);
   private tfRange: [number, number] = [0, 1];
   private tf2D = false;
   lost = false;
@@ -330,7 +375,8 @@ export class VolumeRenderer {
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? "link");
     this.prog = p;
     for (const n of ["uVol", "uTF", "uInvVP", "uSize", "uFull", "uOrigin", "uFastGrad", "uTexel", "uSpacing", "uStep", "uTFRange", "uTF2D", "uGradMax", "uGradScale",
-      "uBlend", "uShade", "uLight", "uBg", "uWin", "uBoneOffset", "uClipLo", "uClipHi", "uSegN", "uSeg0", "uSeg1", "uSeg2", "uSeg3", "uSegLo", "uSegSize", "uSegTexel", "uSegCol"]) this.loc[n] = gl.getUniformLocation(p, n);
+      "uBlend", "uShade", "uLight", "uBg", "uWin", "uBoneOffset", "uClipLo", "uClipHi", "uSegN", "uSeg0", "uSeg1", "uSeg2", "uSeg3", "uSegLo", "uSegSize", "uSegTexel", "uSegCol",
+      "uBrainN", "uBrain0", "uBrain1", "uBrain2", "uBrainLo", "uBrainSize", "uBrainTexel", "uBrainCol"]) this.loc[n] = gl.getUniformLocation(p, n);
     this.vao = gl.createVertexArray()!;
   }
 
@@ -515,9 +561,35 @@ export class VolumeRenderer {
     this.segs = next;
   }
 
+  /** The brain structures' textures (brain3d.ts), or none. */
+  setBrain(layers: BrainLayers | null): void {
+    const gl = this.gl;
+    if (this.lost) return;
+    this.releaseBrain();
+    if (!layers) return;
+    const [nx, ny, nz] = layers.dims;
+    const tex = layers.data.slice(0, Math.ceil(layers.n / 4)).map((d) => {
+      const t = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_3D, t);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, nx, ny, nz, 0, gl.RGBA, gl.UNSIGNED_BYTE, d);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      for (const w of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, w, gl.CLAMP_TO_EDGE);
+      return t;
+    });
+    this.brain = { tex, lo: layers.lo, size: layers.size, texel: [1 / nx, 1 / ny, 1 / nz], n: layers.n, bytes: tex.length * nx * ny * nz * 4 };
+  }
+
+  /** Colour (0-255) and opacity of each structure, in the textures' order; opacity 0 hides one. */
+  setBrainColors(list: { color: [number, number, number]; opacity: number }[]): void {
+    this.brainCol.fill(0);
+    list.slice(0, 12).forEach((c, k) => this.brainCol.set([c.color[0] / 255, c.color[1] / 255, c.color[2] / 255, c.opacity], k * 4));
+  }
+
   /** Graphics memory of the segments. */
   get segBytes(): number {
-    return this.segs.reduce((a, s) => a + s.bytes, 0);
+    return this.segs.reduce((a, s) => a + s.bytes, 0) + (this.brain?.bytes ?? 0);
   }
 
   /** The colour / opacity table (tf.ts buildTable): width × rows RGBA over values [x0, x1]. */
@@ -593,6 +665,17 @@ export class VolumeRenderer {
     gl.uniform3fv(L.uSegSize, size);
     gl.uniform3fv(L.uSegTexel, texel);
     gl.uniform3fv(L.uSegCol, col);
+    const b = this.brain;
+    gl.uniform1i(L.uBrainN, b ? b.n : 0);
+    for (let i = 0; i < 3; i++) {
+      gl.activeTexture(gl.TEXTURE6 + i);
+      gl.bindTexture(gl.TEXTURE_3D, b?.tex[i] ?? this.segDummy);
+      gl.uniform1i(L[`uBrain${i}`], 6 + i);
+    }
+    gl.uniform3fv(L.uBrainLo, b?.lo ?? [0, 0, 0]);
+    gl.uniform3fv(L.uBrainSize, b?.size ?? [1, 1, 1]);
+    gl.uniform3fv(L.uBrainTexel, b?.texel ?? [1, 1, 1]);
+    gl.uniform4fv(L.uBrainCol, this.brainCol);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -605,6 +688,12 @@ export class VolumeRenderer {
   releaseSegments(): void {
     for (const s of this.segs) this.gl.deleteTexture(s.tex);
     this.segs = [];
+    this.releaseBrain();
+  }
+
+  private releaseBrain(): void {
+    for (const t of this.brain?.tex ?? []) this.gl.deleteTexture(t);
+    this.brain = null;
   }
 
   dispose(): void {

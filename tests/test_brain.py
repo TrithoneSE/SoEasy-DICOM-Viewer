@@ -2,7 +2,8 @@
 classifier) against a plain numpy reference, the bundled model's shape, the series put on the 1 mm LIA grid and the labels
 put back, the percentile normalisation, which series are offered, the labels grouped into structures, and in the windows:
 the preset list's entry, the structures as segments of the 3D window, a tumour segment taking its voxels from them and
-giving them back, and the brain of the study's T1 put into the 3D of its arteries + veins (another grid). On synthetic volumes (no patient data); the network itself is not run on a head here (a minute).
+giving them back, and the brain of the study's T1 put into the 3D of its arteries + veins (another grid). On synthetic volumes (no patient data); the network itself is not run on a head here; its ONNX model
+(what the app runs with onnxruntime) against the numpy network on a small random image.
 Run via tests/run_all.py (args: app_dir data_dir out_dir)."""
 import sys
 import traceback
@@ -78,6 +79,16 @@ try:
           and len(brain.CLASSES) == 18, "the bundled model: 13 layers of 16 channels, 18 classes")
     small = brain.run(rng.normal(0, 1, (24, 20, 22)).astype(np.float32), real, processes=1)
     check(small.shape == (24, 20, 22) and int(small.max()) < 18, "the bundled model runs (labels 0..17)")
+    if brain.onnx_available():
+        # the ONNX model (what the app runs) = the numpy network, on an image of another size than 256^3
+        xr = rng.normal(0, 1, (40, 36, 44)).astype(np.float32)
+        on = brain.run_onnx(xr, threads=2)
+        ref = brain.run(xr, real, processes=1)
+        agree = float((on == ref).mean())
+        check(on.shape == xr.shape and on.dtype == np.uint8 and agree > 0.99,
+              f"the ONNX model gives the numpy network's labels ({agree:.4f} of the voxels)")
+    else:
+        print("SKIP the ONNX model (onnxruntime not installed)")
 
     # ------------------------------------------------------------------ the 1 mm LIA grid and back
     v = head()
@@ -136,7 +147,7 @@ try:
     w = MainWindow()
     st = VolumeState(head(shape=labels.shape, spacing=(2.0, 3.0, 3.0)))
     entries = [e[0] for e in w._combine_entries(st)]
-    check(entries == ["◉ Brain structures: white matter, cortex, ventricles... (about a minute)"],
+    check(entries == ["◉ Brain structures: white matter, cortex, ventricles... (about half a minute)"],
           f"the 3D preset list of a head's T1 offers the brain structures ({entries})")
     tof = VolumeState(head(description="tof_fl3d_tra", uid="t"))
     check(w._combine_entries(tof) == [], "a TOF does not")

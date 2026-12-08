@@ -21,6 +21,7 @@ export const ICONS: Record<string, string> = {
   video: svg('<rect x="3" y="6" width="12.5" height="12" rx="2"/><path d="M15.5 10.5l5.5-3v9l-5.5-3z"/>'),
   collage: svg('<rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/>'),
   seed: svg('<circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M12 4.5c4.5 0 7.5 3 7.5 7.5s-3 7.5-7.5 7.5-7.5-3-7.5-7.5" stroke-dasharray="3 2.4"/>'),
+  brain: svg('<path d="M12 5.5c-1-1.6-3.4-2-4.9-.7-1.3-.2-2.6 1-2.4 2.4C3.4 8 3.2 10 4.3 11c-1 1.3-.6 3.3.9 4 .1 1.6 1.6 2.8 3.2 2.5 1 1.3 2.7 1.3 3.6 0z"/><path d="M12 5.5c1-1.6 3.4-2 4.9-.7 1.3-.2 2.6 1 2.4 2.4 1.3.8 1.5 2.8.4 3.8 1 1.3.6 3.3-.9 4-.1 1.6-1.6 2.8-3.2 2.5-1 1.3-2.7 1.3-3.6 0z"/><path d="M12 5.5v12.5M8 9.5c1 .3 1.7 1 2 2M16 9.5c-1 .3-1.7 1-2 2"/>'),
   info: svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>'),
   play: svg('<path d="M7 5v14l12-7z" fill="currentColor"/>'),
   pause: svg('<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor"/>'),

@@ -321,6 +321,9 @@ button { font: inherit; color: inherit; }
 .menu button:hover { background: var(--hover); }
 .menu kbd { color: var(--muted); font: 12px system-ui, sans-serif; }
 .menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
+.menu label.opacity { display: flex; align-items: center; gap: 10px; padding: 0 12px 8px 28px; color: var(--muted); font-size: 12px; }
+.menu label.opacity input { flex: 1; min-width: 0; }
+.menu label.opacity span { width: 52px; text-align: right; }
 
 #toast {
   position: fixed;

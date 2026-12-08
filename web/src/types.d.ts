@@ -1,6 +1,9 @@
 /** Version of the app (dcv/__init__.py, shared with the desktop) and its build (commit · date): vite.config.ts. */
 declare const __APP_VERSION__: string;
 declare const __APP_BUILD__: string;
+/** The CT brain network is in this build (vite.config.ts: dcv/models has the model). */
+declare const __CT_BRAIN__: boolean;
+declare const __MR_BRAIN__: boolean;
 
 // Emscripten builds of the codecs (CommonJS factories, no typings of their own).
 declare module "@cornerstonejs/codec-charls/decodewasmjs" {

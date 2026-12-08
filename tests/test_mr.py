@@ -278,7 +278,7 @@ try:
     entries = w._combine_entries(VolumeState(Volume(data=data[:4], spacing=sp, origin=(0, 0, 0), modality="MR",
                                                     description="MR arteries + veins (a + b)", uid="mrvessels:t:p")))
     check([e[0] for e in entries] == ["⇄ tof_fl3d_tra alone (arteries)", "⇄ flow_pc3d_sag_fast_MSUM alone (veins)",
-                                      "◉ Brain structures with these vessels (from m, about a minute)..."],
+                                      "◉ Brain structures with these vessels (from m, under a minute)..."],
           "the combined view offers each series alone, and the brain of the study's T1 (m)")
     vw3.close()
     w.close()

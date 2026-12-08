@@ -413,7 +413,7 @@ export function venoIndex(m: VenoMasks, X: number, Y: number, Z: number): number
 // ---------------------------------------------------------------- the plain scan on this grid, lined up
 
 /** Patient coordinates of voxel (x, y, z): o + ex·x + ey·y + ez·z; inv = the inverse of the matrix [ex ey ez]. */
-interface Grid {
+export interface Grid {
   o: V3;
   ex: V3;
   ey: V3;
@@ -421,7 +421,7 @@ interface Grid {
   inv: M3;
 }
 
-function gridOf(v: Volume): Grid | null {
+export function gridOf(v: Volume): Grid | null {
   const p = v.positions;
   if (!p || !p.length) return null;
   const [sz, sy, sx] = v.spacing, D = v.direction;
@@ -440,10 +440,10 @@ function inverse(m: M3): M3 {
     C / det, -(a * h - b * g) / det, (a * e - b * d) / det];
 }
 
-const toWorld = (g: Grid, x: number, y: number, z: number): V3 =>
+export const toWorld = (g: Grid, x: number, y: number, z: number): V3 =>
   [g.o[0] + g.ex[0] * x + g.ey[0] * y + g.ez[0] * z, g.o[1] + g.ex[1] * x + g.ey[1] * y + g.ez[1] * z,
     g.o[2] + g.ex[2] * x + g.ey[2] * y + g.ez[2] * z];
-const toIndex = (g: Grid, w: V3): V3 => mulMV(g.inv, sub(w, g.o));
+export const toIndex = (g: Grid, w: V3): V3 => mulMV(g.inv, sub(w, g.o));
 
 /** The patient's motion between the plain scan and this series: a point p of the plain scan lies at rot·p + shift here. */
 export interface Motion {

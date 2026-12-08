@@ -1,7 +1,7 @@
 """`--selftest report.txt [data folder]`: check that an installed / frozen build has everything it needs.
 
 Without a folder: pixel decoders, VTK off-screen volume rendering (pixels drawn), archive extraction, every GUI
-module. With a folder of sample studies (the repository's `samples`): the same windows a user opens — series
+module, the CT and MR brain models run by onnxruntime. With a folder of sample studies (the repository's `samples`): the same windows a user opens — series
 scan and load, 2D, MPR, 3D VR, DSA on a synthetic run, DTI tensor fit and tractography, a snapshot movie (GIF),
 video export (MP4 through Windows Media Foundation, GIF).
 Each line of the report is OK or FAILED; the build script refuses a build with a FAILED line.
@@ -87,6 +87,30 @@ def _opengl():
     if lit < 500:
         raise RuntimeError(f"volume rendering drew {lit} pixels ({' / '.join(caps)})")
     return f"{graphics.mode}, {' / '.join(caps)}, {lit} px"
+
+
+def _ct_brain():
+    """The CT brain structures' model and onnxruntime (its DLLs, DirectML's) are in the build and run (a 32³ image)."""
+    import onnxruntime as ort
+    from . import brain_ct
+    ok, why = brain_ct.available()
+    if not ok:
+        raise RuntimeError(why)
+    p = brain_ct._session_for(False).run(["post"], {"image": np.zeros((1, 1, 32, 32, 32), np.float32)})[0]
+    if p.shape != (1, 33, 32, 32, 32) or not np.allclose(p.sum(1), 1, atol=1e-3):
+        raise RuntimeError(f"unexpected output {p.shape}")
+    return f"onnxruntime {ort.__version__}, {', '.join(ort.get_available_providers())}"
+
+
+def _mr_brain():
+    """The MR brain structures' ONNX model is in the build and runs with onnxruntime (a 24³ image: labels 0..17)."""
+    from . import brain
+    if not brain.onnx_available():
+        raise RuntimeError(f"{brain.ONNX_MODEL} or onnxruntime missing (the numpy network would run, minutes slower)")
+    lab = brain.run_onnx(np.random.default_rng(0).normal(0, 1, (24, 24, 24)).astype(np.float32), threads=2)
+    if lab.shape != (24, 24, 24) or lab.dtype != np.uint8 or int(lab.max()) >= len(brain.CLASSES):
+        raise RuntimeError(f"unexpected output {lab.shape} {lab.dtype}")
+    return "OK"
 
 
 def _archive(tmp):
@@ -237,6 +261,8 @@ def run(path, data=None):
     with tempfile.TemporaryDirectory(prefix="soeasy_selftest_") as tmp:
         rep.step("archive extraction", lambda: _archive(tmp))
         rep.step("GUI modules", lambda: __import__("dcv.main_window") and "OK")
+        rep.step("CT brain model", _ct_brain)
+        rep.step("MR brain model", _mr_brain)
         if data:
             from PySide6.QtWidgets import QApplication
             app = QApplication.instance() or QApplication([])

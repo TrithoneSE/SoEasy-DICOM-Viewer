@@ -22,6 +22,8 @@ export interface Segment {
   /** Bumped when the mask or the colour changed (the 3D view uploads it again). */
   rev: number;
   hist: { counts: Float32Array; min: number; max: number };
+  /** A brain structure (brainct.ts), not grown from a seed: its opacity in the desktop's 3D (the outer ones low). */
+  brain?: { opacity: number };
 }
 
 let nextId = 1;
@@ -87,6 +89,28 @@ export class Segments {
     seg.grown = this.growerFor(vol, seg).grow(lo, hi);
     seg.ml = seg.grown ? volumeMl(seg.grown.count, [vol.spacing[0], vol.spacing[1], vol.spacing[2]]) : 0;
     seg.rev++;
+    this.touch();
+  }
+
+  /** The brain structures of a series (they replace earlier ones); its other segments stay. */
+  setBrain(vol: Volume, list: { name: string; color: [number, number, number]; opacity: number; grown: Grown }[]): Segment[] {
+    const l = this.list(vol);
+    for (let i = l.length - 1; i >= 0; i--) if (l[i].brain) l.splice(i, 1);
+    const [sz, sy, sx] = vol.spacing;
+    const made = list.map((s): Segment => ({
+      id: nextId++, name: s.name, color: s.color, visible: true, seed: [0, 0, 0], seedValue: 0, lo: 0, hi: 0, grown: s.grown,
+      ml: volumeMl(s.grown.count, [sz, sy, sx]), rev: 1, hist: { counts: new Float32Array(0), min: 0, max: 0 },
+      brain: { opacity: s.opacity },
+    }));
+    l.push(...made);
+    this.touch();
+    return made;
+  }
+
+  /** Remove the brain structures of a series. */
+  clearBrain(vol: Volume): void {
+    const l = this.list(vol);
+    for (let i = l.length - 1; i >= 0; i--) if (l[i].brain) l.splice(i, 1);
     this.touch();
   }
 
