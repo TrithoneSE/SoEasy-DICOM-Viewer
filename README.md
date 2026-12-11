@@ -162,7 +162,7 @@ All images below come from real clinical studies shown in the viewer's anonymous
 - **CT brain structures on iPhone / iPad / Android** (web, experimental): the three networks run on the graphics chip
   the same way, one layer at a time in 16-bit with 32-bit sums, in about 0.9 GB instead of ~3 GB (the 58 MB model is
   downloaded once). On a head CT the labels are the computer version's in 99.77 % of the brain (Dice 0.988-0.999 per
-  structure); 27 s instead of 51 s on a laptop, about 50 s from tapping Brain on an iPhone. A 16-bit simulation on two more head CTs: 98.9 and 99.8 % (the 3rd
+  structure); 14 s instead of 51 s on a laptop, 23 s from tapping Brain on an iPhone (the networks 15 s). A 16-bit simulation on two more head CTs: 98.9 and 99.8 % (the 3rd
   ventricle's Dice 0.95 on one). A very large head box (over 5.8 million voxels) still needs a computer.
 - **Brain structures only** in the 3D presets (web), once a series has its brain structures: the scan itself is
   hidden and only the structures show (it took the TOF preset to hide the rest).

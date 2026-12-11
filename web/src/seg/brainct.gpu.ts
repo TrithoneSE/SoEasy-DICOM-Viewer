@@ -37,6 +37,9 @@ type Step =
   | { op: "onehot"; src: number; c: number; on: number; off: number; out: number }
   | { op: "softmax"; src: number; c: number };
 
+// a thread: one voxel, 16 output channels in four vec4 sums held as plain variables (an array indexed in a loop left
+// them in slow memory: twice the time); the output channels are padded to 16 with zero weights (2-6 sums a thread to
+// avoid the padding of the 24-channel layers was no faster)
 const CONV = /* wgsl */ `
 enable f16;
 struct P { d0: u32, d1: u32, d2: u32, base: u32, k: u32, cin: u32, cout4: u32, cout: u32, elu: u32, c0: u32, h0: u32, c1: u32, h1: u32, p0: u32, p1: u32, p2: u32 }
@@ -48,18 +51,28 @@ struct P { d0: u32, d1: u32, d2: u32, base: u32, k: u32, cin: u32, cout4: u32, c
 @group(0) @binding(5) var<storage, read> aff: array<vec2<f32>>;       // per in channel: scale, shift
 @group(0) @binding(6) var<storage, read_write> dst: array<f16>;
 
+fn put(o: vec4<f32>, q: u32, V: u32, v: u32) {
+  var e = o;
+  if (p.elu == 1u) { e = select(exp(o) - vec4<f32>(1.0), o, o > vec4<f32>(0.0)); }
+  for (var l = 0u; l < 4u; l++) {
+    let oc = q * 4u + l;
+    if (oc < p.cout) { dst[oc * V + v] = f16(e[l]); }
+  }
+}
+
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) g: vec3u) {
   let V = p.d0 * p.d1 * p.d2;
   let v = p.base + g.x;
   if (v >= V) { return; }
   let q0 = g.y * 4u;
-  let n = min(4u, p.cout4 - q0);
   let x = i32(v % p.d2);
   let y = i32((v / p.d2) % p.d1);
   let z = i32(v / (p.d1 * p.d2));
-  var a: array<vec4<f32>, 4>;
-  for (var j = 0u; j < n; j++) { a[j] = bias[q0 + j]; }
+  var a0 = bias[q0];
+  var a1 = bias[q0 + 1u];
+  var a2 = bias[q0 + 2u];
+  var a3 = bias[q0 + 3u];
   let r = i32(p.k / 2u);
   let kk = p.k * p.k * p.k;
   for (var t = 0u; t < kk; t++) {
@@ -78,18 +91,17 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
         let af = aff[ci];
         let val = f32(s${s}[c * vs + at]) * af.x + af.y;
         let wi = (wt + ci) * p.cout4 + q0;
-        for (var j = 0u; j < n; j++) { a[j] += w[wi + j] * val; }
+        a0 += w[wi] * val;
+        a1 += w[wi + 1u] * val;
+        a2 += w[wi + 2u] * val;
+        a3 += w[wi + 3u] * val;
       }
     }`).join("\n    ")}
   }
-  for (var j = 0u; j < n; j++) {
-    var o = a[j];
-    if (p.elu == 1u) { o = select(exp(o) - vec4<f32>(1.0), o, o > vec4<f32>(0.0)); }
-    for (var l = 0u; l < 4u; l++) {
-      let oc = (q0 + j) * 4u + l;
-      if (oc < p.cout) { dst[oc * V + v] = f16(o[l]); }
-    }
-  }
+  put(a0, q0, V, u32(v));
+  put(a1, q0 + 1u, V, u32(v));
+  put(a2, q0 + 2u, V, u32(v));
+  put(a3, q0 + 3u, V, u32(v));
 }`;
 
 // output dims d0..d2; the input has twice each
@@ -355,11 +367,12 @@ export async function runUnetGpu(model: { tensors: Map<string, Tensor>; nodes: O
   };
   const uni = buffer(64, U.UNIFORM | U.COPY_DST);
   // one command per CHUNK voxels of the output grid, fewer when each costs `work` multiply-adds; head = the uniform's fields after base
-  const run = async (code: string, bufsOf: Gpu[], d: [number, number, number], head: number[], tail: ArrayLike<number>, gy = 1, work = 1) => {
+  // count: the threads to run (default one per voxel)
+  const run = async (code: string, bufsOf: Gpu[], d: [number, number, number], head: number[], tail: ArrayLike<number>, gy = 1, work = 1, count = d[0] * d[1] * d[2]) => {
     const chunk = Math.max(64, Math.min(CHUNK, Math.floor(WORK / work / 64) * 64));
     const p = pipe(code);
     const bg = device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: [uni, ...bufsOf].map((buffer, binding) => ({ binding, resource: { buffer } })) });
-    const V = d[0] * d[1] * d[2];
+    const V = count;
     for (let base = 0, n = 0; base < V; base += chunk, n++) {
       // at most 16 commands waiting: an iPhone hung with ~200 of a layer queued (the MR network queues 32)
       if (n && n % 16 === 0) await device.queue.onSubmittedWorkDone();
@@ -394,7 +407,7 @@ export async function runUnetGpu(model: { tensors: Map<string, Tensor>; nodes: O
         xb.destroy();
       } else if (s.op === "conv") {
         const W = constValue(model.nodes, model.tensors, s.w).data, B = constValue(model.nodes, model.tensors, s.b).data;
-        const cin = s.srcs.reduce((t, x) => t + x.c, 0), cout4 = Math.ceil(s.cout / 4), kk = s.k ** 3;
+        const cin = s.srcs.reduce((t, x) => t + x.c, 0), cout4 = Math.ceil(s.cout / 16) * 4, kk = s.k ** 3;
         const wt = new Float32Array(kk * cin * cout4 * 4);
         for (let o = 0; o < s.cout; o++) for (let c = 0; c < cin; c++) for (let t = 0; t < kk; t++) wt[(t * cin + c) * cout4 * 4 + o] = W[(o * cin + c) * kk + t];
         const bias = new Float32Array(cout4 * 4);
@@ -409,7 +422,7 @@ export async function runUnetGpu(model: { tensors: Map<string, Tensor>; nodes: O
         result(s.out);
         const [a0, a1 = a0] = s.srcs;
         await run(CONV, [bufs.get(a0.id), bufs.get(a1.id), wb, bb, ab, bufs.get(s.out)], dimsOf(reals[s.out].level),
-          [s.k, cin, cout4, s.cout, s.elu ? 1 : 0, a0.c, a0.half ? 1 : 0, s.srcs.length > 1 ? a1.c : 0, a1.half ? 1 : 0], [], Math.ceil(cout4 / 4), kk * cin * cout4 * 4);
+          [s.k, cin, cout4, s.cout, s.elu ? 1 : 0, a0.c, a0.half ? 1 : 0, s.srcs.length > 1 ? a1.c : 0, a1.half ? 1 : 0], [], cout4 / 4, kk * cin * cout4 * 4);
         await device.queue.onSubmittedWorkDone();
         for (const b of [wb, bb, ab]) b.destroy();
       } else if (s.op === "pool") {
