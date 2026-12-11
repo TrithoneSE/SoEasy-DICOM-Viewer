@@ -158,7 +158,12 @@ All images below come from real clinical studies shown in the viewer's anonymous
   16-bit floats, iOS 26 / Safari 26 and later): one layer at a time, as the desktop does, in about 1.1 GB instead of
   several GB (an iPhone gives a Safari page about 2 GB in all, measured). On a T1 the labels are the computer
   version's in 99.98 % of the brain (Dice 0.9995-1.0 per structure); 4 s instead of 36 s on a laptop's graphics.
-  The CT ones stay on computers (their network needs ~3 GB).
+  The CT ones run there too (below).
+- **CT brain structures on iPhone / iPad / Android** (web, experimental): the three networks run on the graphics chip
+  the same way, one layer at a time in 16-bit with 32-bit sums, in about 0.9 GB instead of ~3 GB (the 58 MB model is
+  downloaded once). On a head CT the labels are the computer version's in 99.77 % of the brain (Dice 0.988-0.999 per
+  structure); 27 s instead of 51 s on a laptop, about 50 s from tapping Brain on an iPhone. A 16-bit simulation on two more head CTs: 98.9 and 99.8 % (the 3rd
+  ventricle's Dice 0.95 on one). A very large head box (over 5.8 million voxels) still needs a computer.
 - **Brain structures only** in the 3D presets (web), once a series has its brain structures: the scan itself is
   hidden and only the structures show (it took the TOF preset to hide the rest).
 
@@ -232,7 +237,7 @@ from a laptop was 20–80× slower on an iPhone.
 | Segmentation: *smooth noise first*, range from a tolerance / manual range / colour curve / crop box, brush, STL export | ✅ | — |
 | MR in 3D: presets of its own, TOF arteries + phase-contrast veins in one view | ✅ | ✅ |
 | Brain structures of an MR head | ✅ (~25 s) | ✅ on a computer (Mac, PC, Linux; ~45 s, 99.98 % the same labels); on a phone / tablet with WebGPU (iOS 26+), on its graphics chip |
-| Brain structures of a CT head (experimental) | ✅ (graphics card or processor, 20-40 s) | ✅ on a computer (Mac, PC, Linux; ~1 min, the same labels); not on an iPhone / iPad: too little memory for a page |
+| Brain structures of a CT head (experimental) | ✅ (graphics card or processor, 20-40 s) | ✅ on a computer (Mac, PC, Linux; ~1 min, the same labels); on a phone / tablet with WebGPU (iOS 26+), on its graphics chip |
 | Brain structures in 3D: all at once, opacity per structure, shown in 2D and MPR | ✅ | ✅ |
 | Brain structures with the TOF / phase-contrast vessels; sinuses of a contrast 3D T1 (experimental) | ✅ | — |
 | Measurements | all 2D and 3D tools | 2D and MPR length, open polygon, angle, Cobb, ellipse ROI; 3D length; all with movable captions |

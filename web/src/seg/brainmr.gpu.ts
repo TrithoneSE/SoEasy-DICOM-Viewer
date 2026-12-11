@@ -14,19 +14,33 @@ const SLAB = 8;                                                     // slices pe
 
 // No WebGPU types in TypeScript's DOM library (5.9) and not worth a dependency: the few objects used are untyped.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Gpu = any;
-const gpuOf = () => (navigator as Navigator & { gpu?: Gpu }).gpu;
-const U = { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 };     // GPUBufferUsage
+export type Gpu = any;
+export const gpuOf = () => (navigator as Navigator & { gpu?: Gpu }).gpu;
+export const U = { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 };     // GPUBufferUsage
 
-// ------------------------------------------------------------------ the weights from the ONNX file
+// ------------------------------------------------------------------ the ONNX file: weights and layers
 export interface Tensor {
   dims: number[];
+  /** Float values (32-bit floats in the file); empty for other types. */
   data: Float32Array;
+  /** 8-bit integer values (the CT model's quantised weights). */
+  i8?: Int8Array;
+  /** 64-bit integer values, as numbers. */
+  ints?: number[];
+}
+export interface OnnxNode {
+  op: string;
+  inputs: string[];
+  outputs: string[];
+  /** Attributes: ints and floats (a list or one value). */
+  attrs: Record<string, number | number[] | string>;
 }
 
-/** The float initializers of an ONNX model by name (ModelProto.graph = 7, GraphProto.initializer = 5; TensorProto:
- *  dims = 1, float_data = 4, name = 8, raw_data = 9): the few protobuf fields needed, not a protobuf library. */
-export function readOnnxWeights(b: Uint8Array): Map<string, Tensor> {
+/** The initializers and the nodes of an ONNX model (ModelProto.graph = 7; GraphProto: node = 1, initializer = 5;
+ *  TensorProto: dims = 1, data_type = 2, float_data = 4, name = 8, raw_data = 9; NodeProto: input = 1, output = 2,
+ *  op_type = 4, attribute = 5; AttributeProto: name = 1, f = 2, i = 3, s = 4, floats = 7, ints = 8): the few
+ *  protobuf fields needed, not a protobuf library. */
+export function readOnnx(b: Uint8Array): { tensors: Map<string, Tensor>; nodes: OnnxNode[] } {
   const varint = (p: number): [number, number] => {
     let v = 0, s = 1;
     for (;;) {
@@ -36,6 +50,8 @@ export function readOnnxWeights(b: Uint8Array): Map<string, Tensor> {
       s *= 128;
     }
   };
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const text = (a: number, z: number) => new TextDecoder().decode(b.subarray(a, z));
   // calls on(field, wire type, start, end) for each field of the message in [p, end); varints give their value as start
   const each = (p: number, end: number, on: (f: number, wt: number, a: number, z: number) => void) => {
     while (p < end) {
@@ -46,33 +62,74 @@ export function readOnnxWeights(b: Uint8Array): Map<string, Tensor> {
         const [v, r] = varint(p);
         on(f, wt, v, r);
         p = r;
-      } else if (wt === 1) p += 8;
-      else if (wt === 5) p += 4;
-      else if (wt === 2) {
+      } else if (wt === 1) {
+        on(f, wt, p, p + 8);
+        p += 8;
+      } else if (wt === 5) {
+        on(f, wt, p, p + 4);
+        p += 4;
+      } else if (wt === 2) {
         const [len, r] = varint(p);
         on(f, wt, r, r + len);
         p = r + len;
       } else throw new Error("not an ONNX model");
     }
   };
-  const out = new Map<string, Tensor>();
+  const tensors = new Map<string, Tensor>();
+  const nodes: OnnxNode[] = [];
   each(0, b.length, (f, wt, a, z) => {
     if (f !== 7 || wt !== 2) return;
     each(a, z, (f2, wt2, a2, z2) => {
-      if (f2 !== 5 || wt2 !== 2) return;
-      const dims: number[] = [];
-      let name = "", data: Float32Array | null = null;
-      each(a2, z2, (f3, wt3, a3, z3) => {
-        if (f3 === 1 && wt3 === 0) dims.push(a3);
-        else if (f3 === 1 && wt3 === 2) for (let p = a3; p < z3;) { const [v, r] = varint(p); dims.push(v); p = r; }
-        else if (f3 === 8) name = new TextDecoder().decode(b.subarray(a3, z3));
-        else if ((f3 === 9 || f3 === 4) && wt3 === 2) data = new Float32Array(b.slice(a3, z3).buffer);   // copy: aligned
-      });
-      if (name && data) out.set(name, { dims, data });
+      if (wt2 !== 2) return;
+      if (f2 === 5) {
+        const dims: number[] = [];
+        let name = "", type = 1;
+        const raw: number[] = [];
+        each(a2, z2, (f3, wt3, a3, z3) => {
+          if (f3 === 1 && wt3 === 0) dims.push(a3);
+          else if (f3 === 1 && wt3 === 2) for (let p = a3; p < z3;) { const [v, r] = varint(p); dims.push(v); p = r; }
+          else if (f3 === 2 && wt3 === 0) type = a3;
+          else if (f3 === 8) name = text(a3, z3);
+          else if ((f3 === 9 || f3 === 4) && wt3 === 2) raw.push(a3, z3);
+        });
+        if (!name || !raw.length) return;
+        const [r0, r1] = raw;
+        const t: Tensor = { dims, data: new Float32Array(0) };
+        if (type === 1) t.data = new Float32Array(b.slice(r0, r1).buffer);          // copy: aligned
+        else if (type === 3) t.i8 = new Int8Array(b.buffer, b.byteOffset + r0, r1 - r0);
+        else if (type === 7) t.ints = Array.from({ length: (r1 - r0) / 8 }, (_, k) => Number(dv.getBigInt64(r0 + 8 * k, true)));
+        tensors.set(name, t);
+      } else if (f2 === 1) {
+        const n: OnnxNode = { op: "", inputs: [], outputs: [], attrs: {} };
+        each(a2, z2, (f3, wt3, a3, z3) => {
+          if (f3 === 1) n.inputs.push(text(a3, z3));
+          else if (f3 === 2) n.outputs.push(text(a3, z3));
+          else if (f3 === 4) n.op = text(a3, z3);
+          else if (f3 === 5) {
+            let name = "", val: number | number[] | string = 0;
+            each(a3, z3, (f4, wt4, a4, z4) => {
+              if (f4 === 1) name = text(a4, z4);
+              else if (f4 === 2 && wt4 === 5) val = dv.getFloat32(a4, true);
+              else if (f4 === 3 && wt4 === 0) val = a4;
+              else if (f4 === 4) val = text(a4, z4);
+              else if (f4 === 8) {
+                const list = Array.isArray(val) ? val : (val = []);
+                if (wt4 === 0) list.push(a4);
+                else for (let p = a4; p < z4;) { const [v, r] = varint(p); list.push(v); p = r; }
+              }
+            });
+            n.attrs[name] = val;
+          }
+        });
+        nodes.push(n);
+      }
     });
   });
-  return out;
+  return { tensors, nodes };
 }
+
+/** The initializers of an ONNX model by name (readOnnx). */
+export const readOnnxWeights = (b: Uint8Array): Map<string, Tensor> => readOnnx(b).tensors;
 
 // ------------------------------------------------------------------ shaders
 const CONV = /* wgsl */ `

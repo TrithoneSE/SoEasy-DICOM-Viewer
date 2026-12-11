@@ -51,8 +51,11 @@ export function keepLargest(mask: Uint8Array, dims: [number, number, number], la
   for (let i = 0; i < N; i++) mask[i] = mask[i] && lab[i] === best ? 1 : 0;
 }
 
+/** Posteriors in 32-bit floats, or 16-bit ones (Float16Array, the graphics chip's; not in TypeScript's ES2022 lib). */
+export type Posteriors = { [i: number]: number; length: number };
+
 /** numpy's float32 sum of channels 1..32 at voxel i (pairwise: eight running sums, then pairs). */
-function brainSum(p: Float32Array, i: number, V: number): number {
+function brainSum(p: Posteriors, i: number, V: number): number {
   const f = Math.fround;
   const r = [0, 0, 0, 0, 0, 0, 0, 0];
   for (let j = 0; j < 8; j++) r[j] = p[(1 + j) * V + i];
@@ -64,7 +67,7 @@ function brainSum(p: Float32Array, i: number, V: number): number {
  * Brain classes on the network's grid from its posteriors p ([33][X·Y·Z], channel-major, changed in place).
  * progress(fraction) between the steps.
  */
-export function labelsFromPosteriors(p: Float32Array, dims: [number, number, number], progress: (f: number) => void = () => undefined): Uint8Array {
+export function labelsFromPosteriors(p: Posteriors, dims: [number, number, number], progress: (f: number) => void = () => undefined): Uint8Array {
   const V = dims[0] * dims[1] * dims[2];
   const mask = new Uint8Array(V), lab = new Int32Array(V), queue = new Int32Array(V);
   for (let i = 0; i < V; i++) mask[i] = brainSum(p, i, V) > T ? 1 : 0;

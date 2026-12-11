@@ -42,7 +42,12 @@ From 1.0.8 on, updates install from inside the viewer again (*Help → Check for
   16-bit floats, iOS 26 / Safari 26 and later): one layer at a time, as the desktop does, in about 1.1 GB instead of
   several GB (an iPhone gives a Safari page about 2 GB in all, measured). On a T1 the labels are the computer
   version's in 99.98 % of the brain (Dice 0.9995-1.0 per structure); 4 s instead of 36 s on a laptop's graphics.
-  The CT ones stay on computers (their network needs ~3 GB).
+  The CT ones run there too (below).
+- **CT brain structures on iPhone / iPad / Android** (web, experimental): the three networks run on the graphics chip
+  the same way, one layer at a time in 16-bit with 32-bit sums, in about 0.9 GB instead of ~3 GB (the 58 MB model is
+  downloaded once). On a head CT the labels are the computer version's in 99.77 % of the brain (Dice 0.988-0.999 per
+  structure); 27 s instead of 51 s on a laptop, about 50 s from tapping Brain on an iPhone. A 16-bit simulation on two more head CTs: 98.9 and 99.8 % (the 3rd
+  ventricle's Dice 0.95 on one). A very large head box (over 5.8 million voxels) still needs a computer.
 - **Brain structures only** in the 3D presets (web), once a series has its brain structures: the scan itself is
   hidden and only the structures show (it took the TOF preset to hide the rest).
 - The installer is now called `SoEasy-DICOM-Viewer-x.y.z-Setup-x64.exe`.

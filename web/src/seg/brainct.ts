@@ -14,7 +14,9 @@ import type { V3 } from "../geometry";
 import type { Volume } from "../dicom/volume";
 import { boxDilate } from "../vr/mr";
 import { gridOf, toIndex, toWorld } from "../vr/venography";
-import { keepLargest, pyRound } from "./brainpost";
+import { keepLargest, labelsFromPosteriors, pyRound } from "./brainpost";
+import { runUnetGpu } from "./brainct.gpu";
+import { readOnnx } from "./brainmr.gpu";
 import type { Grown } from "./segment";
 
 const BRAIN_HU = [15, 60];
@@ -343,6 +345,10 @@ export async function segmentCt(vol: Volume, say: (text: string, f?: number) => 
   if (!grid) throw new Error("No brain-sized soft tissue was found: it needs a CT of the head.");
   const voxels = grid.shape[0] * grid.shape[1] * grid.shape[2];
   const tiles = tilesFor(grid.shape);
+  if (voxels > MAX_VOXELS && !isComputer()) {
+    // shortcut: no pieces on the graphics chip, a box this big (rare) needs a computer; add tiles if phones hit it
+    throw new Error(`The box around this head's soft tissue is ${grid.shape.join(" × ")} mm, more than a phone can take: use a computer.`);
+  }
   if (voxels > MAX_VOXELS && !tiles) {
     throw new Error(`The box around this head's soft tissue is ${grid.shape.join(" × ")} mm (${(voxels / 1e6).toFixed(1)} million ` +
       `voxels), more than a browser's 4 GB can take even in two pieces: use the desktop app.`);
@@ -350,12 +356,36 @@ export async function segmentCt(vol: Volume, say: (text: string, f?: number) => 
   say("Putting it on the network's 1 mm grid…");
   await new Promise((r) => setTimeout(r, 0));
   const x = networkInput(vol, grid);
-  const { labels: lab, netMs } = await runNetwork("ct", x, grid.shape, tiles, say);
+  const { labels: lab, netMs } = isComputer() ? await runNetwork("ct", x, grid.shape, tiles, say) : await onGpu(x, grid.shape, say);
   say("Putting the labels back on the series…");
   await new Promise((r) => setTimeout(r, 0));
   const labels = toSeries(lab, grid, vol);
   const list = structures(labels, vol);
   return { labels, list, warn: quality(labels, vol.spacing), netMs, totalMs: performance.now() - t0 };
+}
+
+/** The CT networks on the graphics chip (brainct.gpu.ts), for phones and tablets: ~0.9 GB instead of ~3 GB. */
+async function onGpu(x: Float32Array, shape: [number, number, number], say: (text: string, f?: number) => void): Promise<{ labels: Uint8Array; netMs: number }> {
+  say("Downloading the network (58 MB, once)…");
+  const url = new URL("ctbrain/model.onnx", document.baseURI);
+  // once more on "Load failed": Safari can reuse a connection the server has just closed
+  const r = await fetch(url).catch(() => fetch(url));
+  if (!r.ok) throw new Error(`The network is not on this site (${r.status}).`);
+  const model = readOnnx(new Uint8Array(await r.arrayBuffer()));
+  const t = performance.now();
+  markRunning(true);
+  try {
+    const { post } = await runUnetGpu(model, x, shape, (f) => say("Running the networks on the graphics chip…", f));
+    const netMs = performance.now() - t;
+    say("Keeping the connected structures…", 0);
+    await new Promise((res) => setTimeout(res, 0));
+    const labels = labelsFromPosteriors(post, shape, (f) => say("Keeping the connected structures…", f));
+    return { labels, netMs };
+  } catch (e) {
+    throw new Error(`The network could not run on this device's graphics chip: ${e instanceof Error ? e.message : e}`);
+  } finally {
+    markRunning(false);
+  }
 }
 
 /** One run of a brain network in its own worker (brainct.worker.ts), ended afterwards (its ~3 GB go back). */

@@ -129,16 +129,16 @@ button("seed", "Seed", "Seed segmentation: tap inside a lesion (or Ctrl + click 
   b.disabled = !v || (mode === "3d" ? !segs.list(v).length : !mprAvailable());
   b.classList.toggle("on", !b.disabled && mode !== "3d" && vp.tool === "seed");
 });
-/** A phone or tablet whose browser has WebGPU for the MR network (seg/brainmr.gpu.ts). Not asking the graphics chip
+/** A phone or tablet whose browser has WebGPU for the brain networks (seg/brainmr.gpu.ts, seg/brainct.gpu.ts). Not asking the graphics chip
  *  more until Brain is tapped: an adapter requested at the page's start came before the page closed on an iPhone. */
-const gpuBrain = __MR_BRAIN__ && !isComputer() && "gpu" in navigator;
-/** The brain structures can run on this series here (a CT or MR head on a computer, an MR head on a phone with
- *  WebGPU, the model in this build). */
+const gpuBrain = (__MR_BRAIN__ || __CT_BRAIN__) && !isComputer() && "gpu" in navigator;
+/** The brain structures can run on this series here (a CT or MR head, on a phone with WebGPU; the model in this
+ *  build). */
 function brainSuitable(v: Volume): boolean {
-  if (!isComputer()) return gpuBrain && mrBrainSuitable(v);
+  if (!isComputer() && !gpuBrain) return false;
   return (__CT_BRAIN__ && ctBrainSuitable(v)) || (__MR_BRAIN__ && mrBrainSuitable(v));
 }
-button("brain", "Brain", "Brain structures of an MR or CT head (the CT one on computers only, experimental): white matter, cortex, ventricles, deep grey nuclei, cerebellum, brain stem. The desktop app's networks, run in this browser; nothing is uploaded", (b) => {
+button("brain", "Brain", "Brain structures of an MR or CT head (the CT one experimental): white matter, cortex, ventricles, deep grey nuclei, cerebellum, brain stem. The desktop app's networks, run in this browser; nothing is uploaded", (b) => {
   const v = currentVolume();
   if (!v) return;
   const list = segs.list(v).filter((s) => s.brain);

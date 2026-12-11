@@ -208,7 +208,9 @@ export async function segmentMr(vol: Volume, say: (text: string, f?: number) => 
  *  build's memory. */
 async function onGpu(x: Float32Array, say: (text: string, f?: number) => void): Promise<{ labels: Uint8Array; netMs: number }> {
   say("Loading the network…");
-  const r = await fetch(new URL("ctbrain/mrbrain.onnx", document.baseURI));
+  const url = new URL("ctbrain/mrbrain.onnx", document.baseURI);
+  // once more on "Load failed": Safari can reuse a connection the server has just closed
+  const r = await fetch(url).catch(() => fetch(url));
   if (!r.ok) throw new Error(`The network is not on this site (${r.status}).`);
   const weights = readOnnxWeights(new Uint8Array(await r.arrayBuffer()));
   const t = performance.now();
