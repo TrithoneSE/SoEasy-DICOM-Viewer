@@ -17,6 +17,7 @@ import { gridOf, toIndex, toWorld } from "../vr/venography";
 import { keepLargest, labelsFromPosteriors, pyRound } from "./brainpost";
 import { runUnetGpu } from "./brainct.gpu";
 import { readOnnx } from "./brainmr.gpu";
+import { readAll } from "./download";
 import type { Grown } from "./segment";
 
 const BRAIN_HU = [15, 60];
@@ -366,12 +367,13 @@ export async function segmentCt(vol: Volume, say: (text: string, f?: number) => 
 
 /** The CT networks on the graphics chip (brainct.gpu.ts), for phones and tablets: ~0.9 GB instead of ~3 GB. */
 async function onGpu(x: Float32Array, shape: [number, number, number], say: (text: string, f?: number) => void): Promise<{ labels: Uint8Array; netMs: number }> {
-  say("Downloading the network (58 MB, once)…");
+  say("Downloading the network (58 MB, once)…", 0);
   const url = new URL("ctbrain/model.onnx", document.baseURI);
   // once more on "Load failed": Safari can reuse a connection the server has just closed
   const r = await fetch(url).catch(() => fetch(url));
   if (!r.ok) throw new Error(`The network is not on this site (${r.status}).`);
-  const model = readOnnx(new Uint8Array(await r.arrayBuffer()));
+  const bytes = await readAll(r, (f) => say("Downloading the network (58 MB, once)…", f));
+  const model = readOnnx(bytes);
   const t = performance.now();
   markRunning(true);
   try {

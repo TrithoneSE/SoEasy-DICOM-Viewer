@@ -8,6 +8,7 @@
  * vite.config.ts), so a phone never downloads them.
  */
 import { labelsFromPosteriors } from "./brainpost";
+import { readAll } from "./download";
 
 export interface BrainRequest {
   /** "ct": SynthSeg's posteriors on a box around the brain; "mr": MeshNet's labels on the 256³ conformed grid. */
@@ -44,18 +45,7 @@ interface Session {
 async function model(url: string, mb: boolean): Promise<Uint8Array> {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`the model is not on this site (${r.status})`);
-  const total = Number(r.headers.get("Content-Length")) || 0;
-  if (!r.body || !total) return new Uint8Array(await r.arrayBuffer());
-  const buf = new Uint8Array(total), reader = r.body.getReader();
-  let n = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf.set(value, n);
-    n += value.length;
-    say(mb ? `Downloading the network (${Math.round(total / 2 ** 20)} MB, once)…` : "Downloading the network…", n / total);
-  }
-  return buf.subarray(0, n);
+  return readAll(r, (f) => say(mb ? "Downloading the network (58 MB, once)…" : "Downloading the network…", f));
 }
 
 ctx.onmessage = async (e) => {
