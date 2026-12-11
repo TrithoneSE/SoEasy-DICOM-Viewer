@@ -1,11 +1,13 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { constValue, plan } from "../src/seg/brainct.gpu";
 import { readOnnx } from "../src/seg/brainmr.gpu";
 
-// the CT networks the graphics chip runs (brainct.gpu.ts), read from the model the processor build runs
-describe("CT brain networks on the graphics chip: the model's layers", () => {
-  const m = readOnnx(new Uint8Array(readFileSync(new URL("../../dcv/models/synthseg_robust_2.0.onnx", import.meta.url))));
+// the CT networks the graphics chip runs (brainct.gpu.ts), read from the model the processor build runs; the model is
+// not in the repository (downloaded for the desktop build), so the check runs where it is
+const MODEL = new URL("../../dcv/models/synthseg_robust_2.0.onnx", import.meta.url);
+describe.skipIf(!existsSync(MODEL))("CT brain networks on the graphics chip: the model's layers", () => {
+  const m = readOnnx(new Uint8Array(readFileSync(MODEL)));
 
   it("dequantises the 8-bit weights as numpy does (w_q * w_s)", () => {
     const w = constValue(m.nodes, m.tensors, "unet_conv_downarm_0_1_w");
