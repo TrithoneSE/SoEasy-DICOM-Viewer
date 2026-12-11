@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { constValue, plan } from "../src/seg/brainct.gpu";
 import { readOnnx } from "../src/seg/brainmr.gpu";
 
@@ -7,7 +7,8 @@ import { readOnnx } from "../src/seg/brainmr.gpu";
 // not in the repository (downloaded for the desktop build), so the check runs where it is
 const MODEL = new URL("../../dcv/models/synthseg_robust_2.0.onnx", import.meta.url);
 describe.skipIf(!existsSync(MODEL))("CT brain networks on the graphics chip: the model's layers", () => {
-  const m = readOnnx(new Uint8Array(readFileSync(MODEL)));
+  let m: ReturnType<typeof readOnnx>;
+  beforeAll(() => { m = readOnnx(new Uint8Array(readFileSync(MODEL))); });   // not in the describe body: run even when skipped
 
   it("dequantises the 8-bit weights as numpy does (w_q * w_s)", () => {
     const w = constValue(m.nodes, m.tensors, "unet_conv_downarm_0_1_w");
