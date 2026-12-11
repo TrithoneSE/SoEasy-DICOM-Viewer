@@ -153,6 +153,29 @@ function erode(m: Uint8Array, d: D3, r: D3): Uint8Array {
   return erodeMask(m, d, r);
 }
 
+/**
+ * Takes out of `seeds` (the sinus cores, in place) the pieces that wash out as this patient's arteries do: the median
+ * share of enhancement kept (`shareAt`) below the neck arteries' median (`neckShares`) + WASHOUT_MARGIN, the bar the
+ * washout sets for a vein (dcv/phases.py _sinus_by_time). The cores go by place and thickness, a thick lumen against
+ * the inner table, and a giant aneurysm against the skull base is one (real CTA: a 15 mm aneurysm on the clinoid kept
+ * 0.30 of its enhancement, the neck arteries 0.25, the sinuses 0.63-0.64: painted as a vein). Only when the arterial
+ * series came before the veins filled (not a late scan). Returns whether any piece was taken out.
+ */
+export function sinusByTime(seeds: Uint8Array, shareAt: (i: number) => number, neckShares: number[], d: D3): boolean {
+  if (neckShares.length < 50) return false;
+  const k = neckShares.slice().sort((p, q) => p - q);
+  const bar = k[Math.floor(k.length / 2)] + WASHOUT_MARGIN;
+  const drop: number[] = [];
+  pieces(seeds, d, (list, m) => {
+    const s = new Float32Array(m);
+    for (let j = 0; j < m; j++) s[j] = shareAt(list[j]);
+    s.sort();
+    if (s[Math.floor(m / 2)] < bar) for (let j = 0; j < m; j++) drop.push(list[j]);
+  });
+  for (const i of drop) seeds[i] = 0;
+  return drop.length > 0;
+}
+
 /** Each 6-connected piece of a mask: `visit` gets its voxels. */
 export function pieces(mask: Uint8Array, [nx, ny, nz]: D3, visit: (list: Int32Array, n: number) => void): void {
   const seen = new Uint8Array(mask.length);
@@ -437,7 +460,7 @@ export function classifyPhases(arterial: Volume, venous: Volume, native: Volume 
     for (let i = 0; i < m; i++) if (!P || P[list[i]] < VESSEL_MIN_HU) clear++;
     if (clear >= 0.5 * m) for (let i = 0; i < m; i++) longCore[list[i]] = 1;
   });
-  const lumen = dilate(longCore, d, atLeast1(radii(SINUS_THICK_MM)));
+  let lumen = dilate(longCore, d, atLeast1(radii(SINUS_THICK_MM)));
 
   const raw = new Uint8Array(N);
   for (let i = 0; i < N; i++) if (seen[i] && (lumen[i] || !(P && P[i] >= VESSEL_MIN_HU))) raw[i] = 1;
@@ -503,6 +526,15 @@ export function classifyPhases(arterial: Volume, venous: Volume, native: Volume 
     }
     const median = (x: number[]) => x.sort((p, q) => p - q)[Math.floor(x.length / 2)];
     late = k.length >= 50 && median(s) - median(k) < LATE_GAP;
+  }
+
+  // Not late: a sinus seed piece that washes out as this patient's neck arteries do is no sinus (sinusByTime)
+  if (!late) {
+    const base = (i: number) => (P ? P[i] : UNENHANCED_HU);
+    const shareAt = (i: number) => (v.mean[i] - base(i)) / Math.max(a.mean[i] - base(i), 20);
+    const neckShares: number[] = [];
+    for (let i = z0 * nxy; i < z1 * nxy; i++) if (vessel[i] && a.mean[i] >= ARTERY_SHARE * peak) neckShares.push(shareAt(i));
+    if (sinusByTime(longCore, shareAt, neckShares, d)) lumen = dilate(longCore, d, atLeast1(radii(SINUS_THICK_MM)));
   }
 
   const labels = new Uint8Array(N);

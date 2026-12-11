@@ -5,19 +5,20 @@
  */
 import type { Volume } from "../dicom/volume";
 import { add, cross, mulMtV, rot, mulMV, scale, sub, unit, type V3 } from "../geometry";
-import { boneGrid, boneRegion, BONE_OFFSET, CT_FLOOR, CTA_TOP_HU, dilateMask, gridStep, maskOnGrid, pack, plainGridOf, unpack, VEIN_OFFSET, vesselMasks, type BoneRegion,
+import { boneGrid, boneRegion, BONE_OFFSET, CT_FLOOR, CTA_TOP_HU, dilateMask, gridStep, lumenPlain, maskOnGrid, pack, plainGridLowOf, plainGridOf, unpack, VEIN_OFFSET, vesselMasks, type BoneRegion,
   type BoneSource, type VesselMasks } from "./bone";
 import { classifyPhases, intracranialTop, phaseOfName, pool, sinusMasks } from "./phases";
 import { cutVoxels, fillLasso } from "./cut";
 import { pickSurface } from "./pick";
 import { fmtLen } from "../view/measure";
 import { contentBox, VolumeRenderer, type Box, type SegmentMask } from "./renderer";
-import { boneCurveFrom, buildTable, builtinPresets, copyTF, fitBoneCurves, fitVesselCurves, genericPreset, isVenography, mrPresets, RIM_GRAD_MAX,
+import { brainOnlyPreset, boneCurveFrom, buildTable, builtinPresets, copyTF, fitBoneCurves, fitVesselCurves, genericPreset, isVenography, mrPresets, RIM_GRAD_MAX,
   unchangedBuiltin, usesVeins, type TransferFunction } from "./tf";
 import { defaultPresetName, fitMR, mrLevels, sequenceKind, vesselBits, type MRKind, type MRLevels } from "./mr";
 import { cavity, cavityGrid, MATCH_MIN, plainFor, plainOnVol, thinPlates, thinSkull, venoMasks, type Motion, type VenoMasks } from "./venography";
 import { brainLayers, type BrainLayerInput } from "./brain3d";
 import type { Grown } from "../seg/segment";
+import { movieView } from "./movie";
 
 // ------------------------------------------------------------------ 4×4 matrices (column-major, as WebGL wants)
 function mul4(a: Float32Array, b: Float32Array): Float32Array {
@@ -130,15 +131,20 @@ export interface CameraState {
   back: V3;
 }
 
-/** What a 3D snapshot keeps (like dcv/snapshots.py): camera, crop box, colours, mode. */
+/** What a 3D snapshot keeps (like dcv/snapshots.py): camera, crop box, colours, mode, scalpel cuts. */
 export interface Snapshot {
   camera: CameraState;
   crop: { on: boolean; lo: V3; hi: V3 };
   tf: TransferFunction;
   gain: number;
   blend: Blend;
+  /** The scalpel's cuts (a copy of `removed`, shared with the snapshot before when equal), null: none. Only a movie
+   *  puts them back: going to a snapshot leaves the cuts as they are. */
+  cuts: Uint32Array | null;
   thumb: string;                 // small PNG data URL (kept in memory only)
 }
+
+const sameBits = (a: Uint32Array, b: Uint32Array) => a.length === b.length && a.every((w, i) => w === b[i]);
 
 const FACES: [number, 0 | 1][] = [[0, 0], [0, 1], [1, 0], [1, 1], [2, 0], [2, 1]];   // (axis, low / high side)
 
@@ -173,7 +179,7 @@ let boneJobs = 0;
 const boneWaiting = new Map<number, (r: WorkerBone | null) => void>();
 
 /** What the bone worker sends back: the bits, and from the plain scan the enhanced cells and the planes it lined up. */
-type WorkerBone = { bits: Uint32Array; enhanced?: Uint32Array; plainPlanes?: number };
+type WorkerBone = { bits: Uint32Array; enhanced?: Uint32Array; plainPlanes?: number; band?: Uint32Array; shift?: Int16Array };
 
 function boneWorker(): Worker | null {
   if (worker !== undefined) return worker;
@@ -182,10 +188,12 @@ function boneWorker(): Worker | null {
   } catch {
     return (worker = null);
   }
-  worker.onmessage = (e: MessageEvent<{ id: number; bits?: Uint32Array; enhanced?: Uint32Array; plainPlanes?: number; error?: string }>) => {
+  worker.onmessage = (e: MessageEvent<{ id: number; bits?: Uint32Array; enhanced?: Uint32Array; plainPlanes?: number; band?: Uint32Array;
+    shift?: Int16Array; error?: string }>) => {
     const done = boneWaiting.get(e.data.id);
     boneWaiting.delete(e.data.id);
-    done?.(e.data.bits ? { bits: e.data.bits, enhanced: e.data.enhanced, plainPlanes: e.data.plainPlanes } : null);
+    done?.(e.data.bits ? { bits: e.data.bits, enhanced: e.data.enhanced, plainPlanes: e.data.plainPlanes, band: e.data.band,
+      shift: e.data.shift } : null);
   };
   worker.onerror = () => {                       // no module worker here: every job (and the next ones) on this thread
     worker = null;
@@ -348,6 +356,7 @@ export class VRView {
   onLost: () => void = () => undefined;
   cutOutside = false;
   snapshots: Snapshot[] = [];
+  private movieShown: Snapshot | null = null;      // the snapshot whose colours and cuts a movie shows
   private lasso: [number, number][] | null = null;
   private cropDrag: { axis: number; side: 0 | 1; x: number; y: number } | null = null;
   private overlay: HTMLCanvasElement | null = null;
@@ -438,7 +447,7 @@ export class VRView {
     const f = this.factor();
     if (this.resolution !== f) this.removed = null;
     this.resolution = f;
-    const p = this.prepared?.vol === vol && this.prepared.key === `${this.boneHu}` ? this.prepared : null;
+    const p = this.prepared?.vol === vol && this.prepared.key === this.boneKeyOf(vol) ? this.prepared : null;
     this.prepared = null;
     this.bone = p?.bone ?? null;
     this.boneKey = p?.key ?? "";
@@ -468,14 +477,14 @@ export class VRView {
   upload(): void {
     const vol = this.vol!;
     const wantBone = this.ct && this.boneLock;
-    const key = `${this.boneHu}`;
+    const key = this.boneKeyOf(vol);
     // with both phases the classification makes the bone area too, far quicker than the shape analysis of one series
     const pair = this.phases !== null && usesVeins(this.tf) && !isVenography(this.tf) && !this.plain;
     if (wantBone && !pair && (!this.bone || this.boneKey !== key)) {
       // made in the worker (3D shows at once, as with the bone lock off, and takes the bone area when it comes); with
       // the vein layer the vessels need it first, so it is made here
       if (usesVeins(this.tf) || !this.boneLater(vol, key)) {
-        const plain = this.bonePlainData(vol), source = this.sourceOf(vol, plain), f = gridStep(vol.rows * vol.cols * vol.n, MOBILE);
+        const plain = this.bonePlainData(vol), source = this.sourceOf(vol, plain), f = this.maskStep(vol);
         this.bone = this.boneHere(vol, f, source, plain, this.boneHu);
         this.boneSource = madeFrom(source, this.bone.plainPlanes, this.ruleOf(vol));
         this.boneKey = key;
@@ -560,12 +569,19 @@ export class VRView {
   async prepareBone(vol: Volume): Promise<void> {
     this.prepared = null;
     if (vol.modality !== "CT" || !this.boneLock || (this.phases && vol === this.phases.venous && !this.plain)) return;
-    const key = `${this.boneHu}`, hu = this.boneHu, f = gridStep(vol.rows * vol.cols * vol.n, MOBILE);
+    const key = this.boneKeyOf(vol), hu = this.boneHu, f = this.maskStep(vol);
     const plain = this.bonePlainData(vol), source = this.sourceOf(vol, plain);
     const r = await this.boneInWorker(vol, f, source, plain, hu);
-    const bone: BoneRegion = r ? { bits: r.bits, enhanced: r.enhanced, plainPlanes: r.plainPlanes, nx: Math.ceil(vol.cols / f),
-      ny: Math.ceil(vol.rows / f), nz: vol.n, f } : this.boneHere(vol, f, source, plain, hu);
+    const bone: BoneRegion = r ? this.fromWorker(r, vol, f, plain) : this.boneHere(vol, f, source, plain, hu);
     this.prepared = { vol, key, bone, source: madeFrom(source, bone.plainPlanes, this.ruleOf(vol)) };
+  }
+
+  /** The worker's bone area as a BoneRegion of vol on the grid of step f; on a halved grid with the plain scan still
+   *  here, with its voxels at the cells around the lumen (bone.ts BoneLumen; a phone lets the scan go after). */
+  private fromWorker(r: WorkerBone, vol: Volume, f: 1 | 2, plain: ArrayLike<number> | null): BoneRegion {
+    const d: [number, number, number] = [Math.ceil(vol.cols / f), Math.ceil(vol.rows / f), vol.n];
+    const lumen = r.band && r.shift && plain ? lumenPlain(r.band, r.shift, plain, vol.cols, vol.rows, vol.n, f, d) : undefined;
+    return { bits: r.bits, enhanced: r.enhanced, plainPlanes: r.plainPlanes, nx: d[0], ny: d[1], nz: d[2], f, lumen };
   }
 
   /** The bone area of vol made in the worker; null without a worker, or when it failed. */
@@ -573,14 +589,20 @@ export class VRView {
     const w = boneWorker();
     if (!w) return Promise.resolve(null);
     const g = boneGrid(vol, f, null);
+    let plainLow: Int16Array | Float32Array | null = null;
     if (source === "plain") {
       // the plain scan on this grid, once: the scan itself may be let go after (releasePlain)
       let pg = this.plainGridsOf === vol ? this.plainGrids.get(f) : undefined;
       if (!pg && plain) {
         pg = plainGridOf(vol, f, plain);
         this.plainGrids.set(f, pg);
+        // a halved grid: also the darkest plain value per cell, for the lumen beside the canal wall (key -f)
+        const low = plainGridLowOf(vol, f, plain);
+        if (low) this.plainGrids.set(-f, low);
       }
       if (pg) g.plain = pg.slice();
+      const low = this.plainGridsOf === vol ? this.plainGrids.get(-f) : undefined;
+      if (pg && low) plainLow = low.slice();
     }
     const id = ++boneJobs;
     // a newborn's skull: the volume pooled here (a fraction of a second), its plates found in the worker
@@ -593,8 +615,9 @@ export class VRView {
       boneWaiting.set(id, done);
       const transfer: Transferable[] = [g.values.buffer];
       if (g.plain) transfer.push(g.plain.buffer);
+      if (plainLow) transfer.push(plainLow.buffer);
       if (pooled) transfer.push(pooled.mean.buffer, pooled.top.buffer);
-      w.postMessage({ id, values: g.values, plain: g.plain, dims: g.dims, spacing: g.spacing, hu, source, f, pooled,
+      w.postMessage({ id, values: g.values, plain: g.plain, plainLow, dims: g.dims, spacing: g.spacing, hu, source, f, pooled,
         rule: this.ruleOf(vol), whole: this.bonePlain?.whole ?? true }, transfer);
     });
   }
@@ -604,27 +627,25 @@ export class VRView {
   private boneLater(vol: Volume, key: string): boolean {
     if (this.boneJob?.vol === vol && this.boneJob.key === key) return true;      // already under way
     if (!boneWorker()) return false;
-    const f = gridStep(vol.rows * vol.cols * vol.n, MOBILE);
+    const f = this.maskStep(vol);
     const id = ++boneJobs;
     this.boneJob = { id, vol, key };
     this.bone = null;
     this.boneKey = "";
     const hu = this.boneHu;
     const plain = this.bonePlainData(vol), source = this.sourceOf(vol, plain);
-    const dims: [number, number, number] = [Math.ceil(vol.cols / f), Math.ceil(vol.rows / f), vol.n];
-    void this.boneInWorker(vol, f, source, plain, hu).then((r) => this.boneDone(id, vol, key, hu, f, dims, source, plain, r));
+    void this.boneInWorker(vol, f, source, plain, hu).then((r) => this.boneDone(id, vol, key, hu, f, source, plain, r));
     return true;
   }
 
   /** The worker's bone area (r; null: it failed, made here once) is in: the volume is written again with it. */
-  private boneDone(id: number, vol: Volume, key: string, hu: number, f: 1 | 2, dims: [number, number, number], source: BoneSource,
+  private boneDone(id: number, vol: Volume, key: string, hu: number, f: 1 | 2, source: BoneSource,
     plain: ArrayLike<number> | null, r: WorkerBone | null): void {
     {
       if (this.boneJob?.id !== id) return;                // another volume or threshold since
       this.boneJob = null;
       if (this.vol !== vol) return;                       // 3D closed
-      this.bone = r ? { bits: r.bits, enhanced: r.enhanced, plainPlanes: r.plainPlanes, nx: dims[0], ny: dims[1], nz: dims[2], f }
-        : this.boneHere(vol, f, source, plain, hu);
+      this.bone = r ? this.fromWorker(r, vol, f, plain) : this.boneHere(vol, f, source, plain, hu);
       source = madeFrom(source, this.bone.plainPlanes, this.ruleOf(vol));
       this.boneSource = source;
       this.boneKey = key;
@@ -714,7 +735,7 @@ export class VRView {
         // vesselTrees). Without the atlas 'arteries' are every vessel but the traced sinuses, and hiding them took the
         // cortical veins too: then the venography shows all of them, as before (dcv/segment.py)
         const one = this.phases ? null : sinusMasks(vol, phaseOfName(vol.description) === "arterial"
-          ? vesselMasks(vol, this.boneOn ? this.bone : null, this.arteryHu, gridStep(vol.rows * vol.cols * vol.n, MOBILE)) : null);
+          ? vesselMasks(vol, this.boneOn ? this.bone : null, this.arteryHu, this.maskStep(vol)) : null);
         const arteries = this.phases
           ? classifyPhases(this.phases.arterial, this.phases.venous, this.phases.native, this.boneHu, vol === this.phases.venous).arteries
           : one?.atlas ? one.arteries : null;
@@ -746,8 +767,8 @@ export class VRView {
     if (!this.vessels || this.vesselKey !== key) {
       // one series: the dural sinuses by anatomy; a named arterial CTA keeps its brightness rule for the rest
       const arterial = phaseOfName(vol.description) === "arterial"
-        ? vesselMasks(vol, this.boneOn ? this.bone : null, this.arteryHu, gridStep(vol.rows * vol.cols * vol.n, MOBILE)) : null;
-      this.vessels = sinusMasks(vol, arterial) ?? arterial ?? vesselMasks(vol, this.boneOn ? this.bone : null, this.arteryHu, gridStep(vol.rows * vol.cols * vol.n, MOBILE));
+        ? vesselMasks(vol, this.boneOn ? this.bone : null, this.arteryHu, this.maskStep(vol)) : null;
+      this.vessels = sinusMasks(vol, arterial) ?? arterial ?? vesselMasks(vol, this.boneOn ? this.bone : null, this.arteryHu, this.maskStep(vol));
       this.vesselKey = key;
     }
     if (this.fitPending && this.vessels.fit) {
@@ -791,17 +812,42 @@ export class VRView {
     return resolutionFactor(this.resChoice, (b.x1 - b.x0) * (b.y1 - b.y0) * (b.z1 - b.z0) * 2, gpuLimitBytes(), this.ranOut);
   }
 
-  /** Auto / Full / Half (cuts are kept only on the grid they were made on). */
+  /** Auto / Full / Half (cuts are kept only on the grid they were made on). Full also makes the bone and vessel masks
+   *  on the full grid (maskStep). */
   setResChoice(choice: Resolution): void {
+    const step = this.vol ? this.maskStep(this.vol) : 0;
     this.resChoice = choice;
     if (!this.vol) return;
     const f = this.factor();
-    if (f === this.resolution) return;
+    if (f === this.resolution) {
+      if (this.maskStep(this.vol) !== step) this.upload();       // the masks on the other grid (the bone key has the step)
+      return;
+    }
     if (this.hasCuts) this.onStatus("The scalpel cuts were made at the other resolution and are cleared");
     this.resolution = f;
     this.removed = null;
     this.undoStack = [];
     this.upload();
+  }
+
+  /**
+   * In-plane step of the bone and vessel masks. A large series uses the halved grid (gridStep: a phone's memory), each
+   * cell 2 × 2 voxels; Full uses every voxel: smoother vessels, and the lumen beside thin bone (the ICA in its canal)
+   * stays apart from it, for about twice the time and memory (real 593-slice CTA on a laptop: 21 s against 9 s). Not on
+   * a phone: there the full grid's peak reloaded the page (iPhone, the same CTA), and on the halved grid the voxels
+   * around the lumen are decided one by one (bone.ts BoneLumen), so Full there sharpens the picture only. On a phone
+   * whose plain scan was let go after 3D opened (releasePlain), only the grid its kept copies are on.
+   */
+  private maskStep(vol: Volume): 1 | 2 {
+    const auto = gridStep(vol.rows * vol.cols * vol.n, MOBILE);
+    if (this.resChoice !== "full" || auto === 1 || MOBILE) return auto;
+    if (!this.plain && this.plainGridsOf === vol && this.plainGrids.size && !this.plainGrids.has(1)) return auto;
+    return 1;
+  }
+
+  /** The key of a bone area: its threshold and the step of its grid. */
+  private boneKeyOf(vol: Volume): string {
+    return `${this.boneHu}/${this.maskStep(vol)}`;
   }
 
   // ------------------------------------------------------------ crop box
@@ -1060,9 +1106,11 @@ export class VRView {
     t.width = Math.max(1, Math.round(this.canvas.width * s));
     t.height = Math.max(1, Math.round(this.canvas.height * s));
     t.getContext("2d")!.drawImage(this.canvas, 0, 0, t.width, t.height);
+    const prev = this.snapshots.at(-1)?.cuts;
+    const cuts = !this.hasCuts ? null : prev && sameBits(prev, this.removed!) ? prev : this.removed!.slice();
     const snap: Snapshot = {
       camera: this.cam.state(), crop: { on: this.crop.on, lo: [...this.crop.lo], hi: [...this.crop.hi] },
-      tf: copyTF(this.tf), gain: this.gain, blend: this.blend, thumb: t.toDataURL("image/png"),
+      tf: copyTF(this.tf), gain: this.gain, blend: this.blend, cuts, thumb: t.toDataURL("image/png"),
     };
     this.snapshots.push(snap);
     this.onChange();
@@ -1078,6 +1126,58 @@ export class VRView {
     this.blend = s.blend;
     this.applyTF(false);
     this.onChange();
+  }
+
+  /** Start a movie: draws the still view (its canvas size is the movie's) and returns what puts camera, crop,
+   *  colours and cuts back afterwards. */
+  movieStart(): () => void {
+    const saved = { ...this.addSnapshotState(), removed: this.hasCuts ? this.removed : null };
+    this.movieShown = null;
+    this.interactive = false;
+    this.draw();
+    return () => {
+      this.movieShown = null;
+      this.applySnapshot(saved);
+      this.setCuts(saved.removed);
+      this.requestRender();
+    };
+  }
+
+  /** Draw a movie frame now, at full quality: camera and crop box of time t along `order`, colours and cuts of snapshot
+   *  ci (cuts made at another resolution are left out: the ones on screen stay). */
+  movieFrame(order: number[], ci: number, t: number): void {
+    const s = this.snapshots[ci];
+    if (this.movieShown !== s) {
+      this.movieShown = s;
+      if (JSON.stringify(s.tf) !== JSON.stringify(this.tf) || s.gain !== this.gain || s.blend !== this.blend) {
+        this.tf = copyTF(s.tf);                              // the same colours again: no new table (seconds on a CTA)
+        this.gain = s.gain;
+        this.blend = s.blend;
+        this.applyTF(false);
+      }
+      const words = Math.ceil(this.renderer.dims.reduce((a, b) => a * b, 1) / 32);
+      if (!s.cuts || s.cuts.length === words) this.setCuts(s.cuts);
+    }
+    const box = order.some((i) => this.snapshots[i].crop.on);
+    const m = movieView(this.snapshots, order, t);
+    this.cam.restore(m.camera);
+    this.crop = { on: box, lo: m.lo, hi: m.hi };
+    this.cropEdit = false;
+    this.interactive = false;
+    this.draw();
+  }
+
+  private addSnapshotState(): Snapshot {
+    return { camera: this.cam.state(), crop: { on: this.crop.on, lo: [...this.crop.lo], hi: [...this.crop.hi] },
+      tf: copyTF(this.tf), gain: this.gain, blend: this.blend, cuts: null, thumb: "" };
+  }
+
+  /** Replace the cuts with a copy of c; the texture is made again only when they differ. */
+  private setCuts(c: Uint32Array | null): void {
+    const cur = this.hasCuts ? this.removed : null;
+    if (!this.vol || (!c && !cur) || (c && cur && sameBits(c, cur))) return;
+    this.removed = c && c.slice();
+    this.renderer.fill(this.vol, this.boneOn ? this.bone : null, this.ct, this.removed, 0, this.renderer.dims[2]);
   }
 
   /** The still 3D view as a PNG (full quality frame with the measurements, without the crop handles). */
@@ -1100,7 +1200,13 @@ export class VRView {
 
   /** The presets this series lists: an MR its MR presets and the generic curve (the CT ones are in HU), else the CT ones. */
   presets(): TransferFunction[] {
-    return this.vol?.modality === "MR" ? [...mrPresets(this.mrKind), genericPreset(this.lo, this.hi)] : builtinPresets();
+    const list = this.vol?.modality === "MR" ? [...mrPresets(this.mrKind), genericPreset(this.lo, this.hi)] : builtinPresets();
+    return this.hasBrain ? [...list, brainOnlyPreset()] : list;
+  }
+
+  /** Brain structures are shown with this series. */
+  get hasBrain(): boolean {
+    return this.brainKey !== "";
   }
 
   /** mr.ts kind and levels of an MR series (once), and its vessels when `vessels`. */

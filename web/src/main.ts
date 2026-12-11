@@ -10,7 +10,7 @@ import { segmentMr, suitable as mrBrainSuitable } from "./seg/brainmr";
 import { SegmentPanel } from "./seg/panel";
 import { Layer, Segments, type Segment } from "./seg/segments";
 import { openCollage } from "./view/collage";
-import { openAllVideosExport, openVideoExport } from "./video";
+import { openAllVideosExport, openMovieExport, openVideoExport } from "./video";
 import { KINDS, MPRModel, mprHooks, PlaneSource, SLABS, TITLES } from "./view/mpr";
 import { Linker } from "./view/linked";
 import { CurveEditor } from "./vr/editor";
@@ -129,11 +129,16 @@ button("seed", "Seed", "Seed segmentation: tap inside a lesion (or Ctrl + click 
   b.disabled = !v || (mode === "3d" ? !segs.list(v).length : !mprAvailable());
   b.classList.toggle("on", !b.disabled && mode !== "3d" && vp.tool === "seed");
 });
-/** The brain structures can run on this series here (a CT or MR head, a computer, the model in this build). */
+/** A phone or tablet whose browser has WebGPU for the MR network (seg/brainmr.gpu.ts). Not asking the graphics chip
+ *  more until Brain is tapped: an adapter requested at the page's start came before the page closed on an iPhone. */
+const gpuBrain = __MR_BRAIN__ && !isComputer() && "gpu" in navigator;
+/** The brain structures can run on this series here (a CT or MR head on a computer, an MR head on a phone with
+ *  WebGPU, the model in this build). */
 function brainSuitable(v: Volume): boolean {
+  if (!isComputer()) return gpuBrain && mrBrainSuitable(v);
   return (__CT_BRAIN__ && ctBrainSuitable(v)) || (__MR_BRAIN__ && mrBrainSuitable(v));
 }
-button("brain", "Brain", "Brain structures of an MR or CT head (computers only; the CT one experimental): white matter, cortex, ventricles, deep grey nuclei, cerebellum, brain stem. The desktop app's networks, run in this browser; nothing is uploaded", (b) => {
+button("brain", "Brain", "Brain structures of an MR or CT head (the CT one on computers only, experimental): white matter, cortex, ventricles, deep grey nuclei, cerebellum, brain stem. The desktop app's networks, run in this browser; nothing is uploaded", (b) => {
   const v = currentVolume();
   if (!v) return;
   const list = segs.list(v).filter((s) => s.brain);
@@ -170,7 +175,7 @@ button("brain", "Brain", "Brain structures of an MR or CT head (computers only; 
   });
 }, (b) => {
   const v = currentVolume();
-  b.style.display = (__CT_BRAIN__ || __MR_BRAIN__) && isComputer() ? "" : "none";
+  b.style.display = ((__CT_BRAIN__ || __MR_BRAIN__) && isComputer()) || gpuBrain ? "" : "none";
   b.disabled = !v || brainBusy || !brainSuitable(v);
   b.classList.toggle("on", !!v && segs.list(v).some((s) => s.brain));
 });
@@ -777,8 +782,10 @@ function sync3dSegments(fast: boolean) {
   if (masks.length > MAX_SEGMENTS_3D) toast(`3D shows the first ${MAX_SEGMENTS_3D} segments; hide one to see another`);
   // brain structures: all at once, the cortex and white matter see-through (vr/brain3d.ts)
   const brain = all.filter((s) => s.brain && s.grown);
+  const had = v.hasBrain;
   v.setBrain(brain.map((s) => `${s.id}.${s.rev}`).join(","), brain.map((s) => ({ grown: s.grown! })),
     brain.map((s) => ({ color: s.color, opacity: s.visible ? s.brain!.opacity : 0 })));
+  if (v.hasBrain !== had) fillPresets();                    // "Brain structures only" comes and goes with them
 }
 segs.onChanged = () => {
   for (const v of [...views2d, ...mprViews]) v.requestRender();
@@ -988,6 +995,11 @@ function vr(): VRView {
     const v = new VRView($<HTMLCanvasElement>("vr-canvas"));
     view3d = v;
     v.resChoice = (stored(RES_KEY) as Resolution | null) ?? "auto";
+    // 3D on Full closed the page last time (an iPhone, a CTA): Full would close it again at every start, so Auto
+    if (pageWasClosed && v.resChoice === "full") {
+      v.resChoice = "auto";
+      store(RES_KEY, null);
+    }
     v.ranOut = ranOut;
     v.onChange = () => syncPanel();
     v.onStatus = (t) => toast(t);
@@ -1395,6 +1407,7 @@ $("t3-snap").addEventListener("click", () => {
   renderSnaps();
   toast(`Snapshot ${v.snapshots.length} kept (until this series is closed)`);
 });
+$("t3-movie").addEventListener("click", () => openMovieExport(vr(), toast, IOS));
 $("t3-png").addEventListener("click", async () => {
   const blob = await vr().png();
   if (!blob) return;

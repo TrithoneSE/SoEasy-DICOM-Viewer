@@ -44,12 +44,14 @@ try:
           and not updater.is_newer("v1.0.4", "1.0.5"), "1.0.10 is newer than 1.0.9 (numbers, not text)")
     api = {"tag_name": f"v{NEXT}", "body": "## What's new\n- videos of all runs", "html_url": f"https://x/r/v{NEXT}",
            "draft": False, "prerelease": False,
-           "assets": [{"name": f"SoEasy-DICOM-Viewer-{NEXT}-Setup.exe", "size": 61000000,
+           "assets": [{"name": f"SoEasy-DICOM-Viewer-{NEXT}{updater.INSTALLER_SUFFIX}", "size": 61000000,
                        "browser_download_url": "https://x/Setup.exe"},
                       {"name": "SHA256SUMS.txt", "size": 209, "browser_download_url": "https://x/SHA256SUMS.txt"}]}
     rel = updater.parse_release(api)
-    check(rel.version == NEXT and rel.asset("-Setup.exe")[2] == 61000000 and rel.asset("sha256sums.txt"),
+    check(rel.version == NEXT and rel.asset(updater.INSTALLER_SUFFIX)[2] == 61000000 and rel.asset("sha256sums.txt"),
           "release parsed: version, installer and checksums")
+    check(updater.INSTALLER_SUFFIX != "-Setup.exe" and rel.asset("-Setup.exe") is None,
+          "1.0.6 / 1.0.7 (which look for '-Setup.exe' and cannot run it) find no installer: they show the release page")
     check(updater.parse_release({**api, "draft": True}) is None
           and updater.parse_release({**api, "prerelease": True}) is None, "drafts and pre-releases are not offered")
     sums = ("accbea31ee0116f726140d7bca96f5cf5be3a7986fef98c6426680597fde0b44  SoEasy-DICOM-Viewer-1.0.6-Setup.exe\n"
@@ -75,6 +77,27 @@ try:
           "installer script: waits for the viewer, silent update elevated, restarts the viewer, paths quoted")
     check(script.index("Start-Process -FilePath 'C:\\Temp") < script.index("Start-Process -FilePath 'C:\\Program"),
           "the viewer starts after the installer")
+    if os.name == "nt":
+        # the script really runs, and after the process that started it has quit (1.0.6 / 1.0.7 started PowerShell
+        # with DETACHED_PROCESS: it exited at once and nothing was installed)
+        marker = os.path.join(work, "ran.txt")
+        ps1 = os.path.join(work, "it's.ps1")
+        with open(ps1, "w", encoding="utf-8-sig") as fh:
+            fh.write("$ErrorActionPreference = 'SilentlyContinue'\r\n"
+                     "Wait-Process -Id ([int]$env:DCV_TEST_PARENT) -Timeout 30\r\n"
+                     f"Set-Content -LiteralPath {updater._ps_quote(marker)} -Value ok\r\n"
+                     "Remove-Item -LiteralPath $PSCommandPath -Force\r\n")
+        starter = os.path.join(work, "starter.py")
+        with open(starter, "w", encoding="utf-8") as fh:
+            fh.write(f"import os, sys\nsys.path.insert(0, {app_dir!r})\nfrom dcv import updater\n"
+                     f"os.environ['DCV_TEST_PARENT'] = str(os.getpid())\nupdater.run_script({ps1!r})\n")
+        import subprocess
+        subprocess.run([sys.executable, starter], timeout=60, check=True)     # starts the script, then quits
+        t = time.time()
+        while not os.path.exists(marker) and time.time() - t < 30:
+            time.sleep(0.1)
+        check(os.path.exists(marker) and not os.path.exists(ps1),
+              "installer script runs hidden after the viewer has quit, and removes itself")
 
     # ------------------------------------------------------------------ download through a stand-in for curl
     fake = os.path.join(work, "fake_curl.py")

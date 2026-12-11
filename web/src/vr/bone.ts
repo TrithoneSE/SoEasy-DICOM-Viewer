@@ -52,6 +52,8 @@ export const NOT_VESSEL_HU = 100;
 /** slabPlain (dcv/venography.py slab_plain): the plain scan lined up slab by slab along the body, each slab moved by up to
  *  SLAB_SHIFT_MM, scored on SLAB_POINTS of its bone; a slab lines up from SLAB_MATCH (venography.ts MATCH_MIN). */
 export const SLAB_MM = 40, SLAB_SHIFT_MM = 4, SLAB_POINTS = 6000, SLAB_MATCH = 0.85;
+/** plainBoneSlabs: each rule runs this far beyond the planes that take it (closing and pieces look across planes). */
+const SLAB_EDGE_MM = 20;
 /** A newborn's skull plate is bone from this HU (real CT: 150-450), and its bone curves start here (dcv/segment.py). */
 export const THIN_BONE_HU = 150;
 /** phases.intracranialTop from this: a CTA (real: 161-208), its bright vessels may pass the bone threshold; a routine
@@ -76,6 +78,83 @@ export interface BoneRegion {
   enhanced?: Uint32Array;
   /** Bone from the plain scan: how many planes it lined up with (the others keep the rule of the series without it). */
   plainPlanes?: number;
+  /** Bone from the plain scan on a halved grid: the plain scan's own voxels at the cells around the enhanced ones, where
+   *  the renderer takes the lumen test voxel by voxel (lumenPlain). */
+  lumen?: BoneLumen;
+}
+
+/**
+ * A halved grid holds the lumen and the bone beside it in one cell: there, cell by cell, the vessel came out in steps of
+ * two voxels, hatched where it runs along bone (real CTA: the ICA in the cavernous sinus and its canal, an aneurysm's neck
+ * on the clinoid), where the full grid drew it whole. So the cells around the enhanced ones (band) keep the plain scan's
+ * own voxels, lined up with the slab shift (plain: f² values per cell of band, in the order of the cells, rank: the band
+ * cells before each 32-cell word), and the renderer takes dcv/segment.py's lumen test at each of their voxels (isLumen).
+ * A few % of the cells: some MB, and the plain scan itself can still be let go on a phone.
+ */
+export interface BoneLumen {
+  band: Uint32Array;
+  rank: Uint32Array;
+  plain: Int16Array;
+  f: number;
+}
+
+/** Set bits of a 32-bit word. */
+export function popcount(v: number): number {
+  v -= (v >>> 1) & 0x55555555;
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+/** BoneLumen of a halved grid of dims d: band (bits), the slab shift per plane (cells: x, y, z), plain on vol's voxels. */
+export function lumenPlain(band: Uint32Array, shift: Int16Array, plain: ArrayLike<number>, cols: number, rows: number, n: number,
+  f: number, [nx, ny]: Dims): BoneLumen {
+  const W = band.length, rank = new Uint32Array(W);
+  let c = 0;
+  for (let w = 0; w < W; w++) {
+    rank[w] = c;
+    c += popcount(band[w]);
+  }
+  const out = new Int16Array(c * f * f).fill(32767), nxy = nx * ny;
+  let k = 0;
+  for (let w = 0; w < W; w++) {
+    for (let b = band[w]; b; b &= b - 1) {
+      const i = w * 32 + 31 - Math.clz32(b & -b);
+      const x = i % nx, y = Math.floor(i / nx) % ny, z = Math.floor(i / nxy);
+      const Z = z + shift[3 * z + 2];
+      if (Z >= 0 && Z < n) {
+        for (let dy = 0; dy < f; dy++) {
+          const Y = (y + shift[3 * z + 1]) * f + dy;
+          if (Y < 0 || Y >= rows) continue;
+          for (let dx = 0; dx < f; dx++) {
+            const X = (x + shift[3 * z]) * f + dx;
+            if (X >= 0 && X < cols) out[k * f * f + dy * f + dx] = Math.max(-32768, Math.min(32767, Math.round(plain[(Z * rows + Y) * cols + X])));
+          }
+        }
+      }
+      k++;
+    }
+  }
+  return { band, rank, plain: out, f };
+}
+
+/** Whether voxel (X, Y) of band cell bi (bit set in lum.band) with value v is a lumen against bone: far brighter than
+ *  the plain scan at the voxel itself, which is blood there (dcv/segment.py _plain_area, edge). */
+export function isLumen(lum: BoneLumen, bi: number, X: number, Y: number, v: number): boolean {
+  const w = bi >>> 5, f = lum.f;
+  const slot = lum.rank[w] + popcount(lum.band[w] & ((1 << (bi & 31)) - 1));
+  const p = lum.plain[slot * f * f + (Y % f) * f + (X % f)];
+  return p < LUMEN_PLAIN_MAX_HU && v >= p + LUMEN_EDGE_HU && v < BONE_CORE_HU;
+}
+
+/** The cells around the enhanced ones (one cell), on the planes the plain scan lined up with (ok). */
+export function lumenBand(enh: Uint8Array, ok: Uint8Array, d: Dims): Uint32Array {
+  const nxy = d[0] * d[1], e = enh.slice();
+  for (let z = 0; z < d[2]; z++) if (!ok[z]) e.fill(0, z * nxy, (z + 1) * nxy);
+  const g = dilateMask(e, d, [1, 1, 1]);
+  for (let z = 0; z < d[2]; z++) {
+    for (let i = z * nxy; i < (z + 1) * nxy; i++) g[i] = ok[z] && g[i] && !e[i] ? 1 : 0;
+  }
+  return pack(g);
 }
 
 /**
@@ -432,10 +511,12 @@ function gridValues(vol: Volume, f: number): ArrayLike<number> {
 }
 
 /** gridValues of any values on a volume's grid (cols × rows × n): the plain scan's. */
-function gridValuesOf(d: ArrayLike<number>, cols: number, rows: number, n: number, f: number): ArrayLike<number> {
+function gridValuesOf(d: ArrayLike<number>, cols: number, rows: number, n: number, f: number, low = false): ArrayLike<number> {
   if (f === 1) return d;
   const nx = Math.ceil(cols / f), ny = Math.ceil(rows / f), nz = n;
-  const out = d instanceof Int16Array ? new Int16Array(nx * ny * nz).fill(-32768) : new Float32Array(nx * ny * nz).fill(-Infinity);
+  const out = d instanceof Int16Array ? new Int16Array(nx * ny * nz).fill(low ? 32767 : -32768)
+    : new Float32Array(nx * ny * nz).fill(low ? Infinity : -Infinity);
+  const s = low ? -1 : 1;                               // low: the darkest of the cell instead of the brightest
   if (f === 2) {
     // one pass per cell: the brightest of its 2 × 2 (a quarter of the loop, no division per voxel)
     const W = cols, H = rows;
@@ -445,9 +526,9 @@ function gridValuesOf(d: ArrayLike<number>, cols: number, rows: number, n: numbe
         for (let i = 0; i < nx; i++) {
           const xa = 2 * i, xb = xa + 1 < W ? xa + 1 : xa;
           let m = d[ra + xa];
-          if (d[ra + xb] > m) m = d[ra + xb];
-          if (d[rb + xa] > m) m = d[rb + xa];
-          if (d[rb + xb] > m) m = d[rb + xb];
+          if (s * d[ra + xb] > s * m) m = d[ra + xb];
+          if (s * d[rb + xa] > s * m) m = d[rb + xa];
+          if (s * d[rb + xb] > s * m) m = d[rb + xb];
           out[o + i] = m;
         }
       }
@@ -459,7 +540,7 @@ function gridValuesOf(d: ArrayLike<number>, cols: number, rows: number, n: numbe
       const row = (z * rows + y) * cols, o = (z * ny + Math.floor(y / f)) * nx;
       for (let x = 0; x < cols; x++) {
         const c = o + Math.floor(x / f);
-        if (d[row + x] > out[c]) out[c] = d[row + x];
+        if (s * d[row + x] > s * out[c]) out[c] = d[row + x];
       }
     }
   }
@@ -480,7 +561,7 @@ export function boneRegion(vol: Volume, hu = 500, closeMm = 3, rimMm = 1.5, f: 1
   const d: Dims = [nx, ny, nz], sp = gridSpacing(vol, f);
   if (source === "plain" && plain) {
     const r = plainBoneSlabs(gridValues(vol, f), gridValuesOf(plain, vol.cols, vol.rows, vol.n, f), d, sp, hu, rule, whole,
-      rule === "thin" ? plates : null);
+      rule === "thin" ? plates : null, plainGridLowOf(vol, f, plain));
     return { bits: r.bits, enhanced: r.enhanced, plainPlanes: r.plainPlanes, nx, ny, nz, f };
   }
   return { bits: boneBits(gridValues(vol, f), d, sp, hu, closeMm, rimMm, source === "cta", source === "thin" ? plates : null), nx, ny, nz, f };
@@ -503,6 +584,14 @@ export function plainGridOf(vol: Volume, f: 1 | 2, plain: ArrayLike<number>): In
   return g === plain ? (plain as Int16Array | Float32Array).slice() : g as Int16Array | Float32Array;
 }
 
+/** The plain scan's darkest value per cell of the bone grid of step f (null for f = 1: the same as plainGridOf). On a
+ *  halved grid a cell often holds both the bony canal wall and the lumen beside it; its brightest plain value is the
+ *  wall's, so the lumen test of plainBone failed there and the ICA in its canal came out as bone on phones (real CTA:
+ *  3 % of the canal lumen against 1 % on the full grid). */
+export function plainGridLowOf(vol: Volume, f: 1 | 2, plain: ArrayLike<number>): Int16Array | Float32Array | null {
+  return f === 1 ? null : gridValuesOf(plain, vol.cols, vol.rows, vol.n, f, true) as Int16Array | Float32Array;
+}
+
 /** The bone area of a grid, 1 bit per cell (bone.worker.ts runs it off the page's thread). cta = less the bright
  *  vessels that pass hu (bone_source 'cta'); else all from hu ('ct'). */
 export function boneBits(values: ArrayLike<number>, d: Dims, sp: R3, hu = 500, closeMm = 3, rimMm = 1.5, cta = true,
@@ -518,7 +607,8 @@ export function boneBits(values: ArrayLike<number>, d: Dims, sp: R3, hu = 500, c
  * brighter (enhanced: ENHANCE_HU over the brightest plain cell within PLAIN_TOL_MM, that below LUMEN_PLAIN_MAX_HU, with
  * ENHANCE_NEIGHBOURS around). No HU tells a weak contrast vessel (real infant '+ CM' CT: 150-220 HU) from young bone.
  */
-export function plainBone(values: ArrayLike<number>, plain: ArrayLike<number>, d: Dims, sp: R3): { bits: Uint32Array; enhanced: Uint32Array } {
+export function plainBone(values: ArrayLike<number>, plain: ArrayLike<number>, d: Dims, sp: R3, planes: Uint8Array | null = null,
+  low: ArrayLike<number> | null = null): { bits: Uint32Array; enhanced: Uint32Array } {
   const before = boxMax(plain, d, gridOf(sp).atLeast1(PLAIN_TOL_MM));
   const [nx, ny, nz] = d, nxy = nx * ny, N = nxy * nz;
   const enh = new Uint8Array(N);
@@ -554,14 +644,37 @@ export function plainBone(values: ArrayLike<number>, plain: ArrayLike<number>, d
   // (else the neck of an aneurysm on the clinoid and its ICA came out as bone). Joined: a bone edge the scans moved
   // apart is no lumen (rings on the skull)
   if (any) {
-    const near = dilateMask(kept, d, gridOf(sp).atLeast1(LUMEN_EDGE_MM));
+    const edge = new Uint8Array(N);
     for (let i = 0; i < N; i++) {
-      if (near[i] && !kept[i] && values[i] >= plain[i] + LUMEN_EDGE_HU && plain[i] < LUMEN_PLAIN_MAX_HU && values[i] < BONE_CORE_HU) kept[i] = 1;
+      const p = low ? low[i] : plain[i];               // a halved grid: the cell's lumen part (plainGridLowOf)
+      if (values[i] >= p + LUMEN_EDGE_HU && p < LUMEN_PLAIN_MAX_HU && values[i] < BONE_CORE_HU) edge[i] = 1;
     }
+    const seeds = kept.slice();
+    joinedLumen(edge, kept, planes, d, seeds);
+    const near = dilateMask(seeds, d, gridOf(sp).atLeast1(LUMEN_EDGE_MM));
+    for (let i = 0; i < N; i++) if (near[i] && edge[i]) kept[i] = 1;
   }
   const area = new Uint8Array(N);
   for (let i = 0; i < N; i++) if (before[i] >= PLAIN_BONE_HU && !kept[i]) area[i] = 1;
   return { bits: pack(area), enhanced: pack(kept) };
+}
+
+/**
+ * The canal lumen of a vessel joined to its enhanced lumen (dcv/segment.py joined_lumen), set in `out`: the pieces of
+ * `edge` at least 3 cells thick (opened by one cell), on the planes the plain scan lines up with (`planes`, null: all),
+ * that touch `enhanced` or the cells beside it. Real CTA: the ICA in the carotid canal, where the plain scan blurs the
+ * canal wall into the lumen (131 HU against LUMEN_PLAIN_MAX_HU) and the enhanced test stopped one or two mm short: its
+ * lumen came out as bone and the ICA as pieces. The wall itself stays bone: it is thin, so the opening drops it.
+ */
+export function joinedLumen(edge: Uint8Array, enhanced: Uint8Array, planes: Uint8Array | null, d: Dims, out: Uint8Array): void {
+  const nxy = d[0] * d[1];
+  const thick = dilateMask(erodeMask(edge, d, [1, 1, 1]), d, [1, 1, 1]);
+  for (let i = 0; i < thick.length; i++) if (!edge[i] || (planes && !planes[Math.floor(i / nxy)])) thick[i] = 0;
+  const touch = dilateMask(enhanced, d, [1, 1, 1]);
+  components(thick, d, (list, n) => {
+    if (!countIn(list, n, touch)) return;
+    for (let k = 0; k < n; k++) out[list[k]] = 1;
+  });
 }
 
 /** A mask of another grid (cells of `f` voxels in-plane, `fz` planes; nx × ny × nz) on the bone area's grid `d` (cells of
@@ -585,25 +698,54 @@ export function maskOnGrid(m: Uint8Array, [nx, ny, nz]: Dims, f: number, fz: num
  * plainPlanes = 0: none lined up, the rule's area alone.
  */
 export function plainBoneSlabs(values: ArrayLike<number>, plain: ArrayLike<number>, d: Dims, sp: R3, hu: number, rule: BoneSource,
-  whole: boolean, plates: Uint8Array | null): { bits: Uint32Array; enhanced?: Uint32Array; plainPlanes: number } {
+  whole: boolean, plates: Uint8Array | null, low: ArrayLike<number> | null = null, halved = false):
+  { bits: Uint32Array; enhanced?: Uint32Array; plainPlanes: number; band?: Uint32Array; shift?: Int16Array } {
   const [nx, ny, nz] = d, nxy = nx * ny, N = nxy * nz;
-  let moved: ArrayLike<number> = plain, ok: Uint8Array;
-  if (whole) ok = new Uint8Array(nz).fill(1);
-  else ({ plain: moved, ok } = slabPlain(values, plain, d, sp, gridOf(sp).atLeast1(PLAIN_TOL_MM)));
+  const { plain: moved, ok, low: lowMoved, shift } = slabPlain(values, plain, d, sp, gridOf(sp).atLeast1(PLAIN_TOL_MM), low);
+  if (whole) {
+    // lined up as a whole within PLAIN_TOL_MM, and still slab by slab to the cell: a shift of one or two cells passes
+    // that test, and a lumen against bone then lies on the plain scan's bone; the planes no slab scores keep it as it is
+    for (let z = 0; z < nz; z++) {
+      if (!ok[z]) for (let i = z * nxy; i < (z + 1) * nxy; i++) {
+        moved[i] = plain[i];
+        if (lowMoved && low) lowMoved[i] = low[i];
+      }
+      ok[z] = 1;
+    }
+  }
   let planes = 0;
   for (let z = 0; z < nz; z++) planes += ok[z];
   if (!planes) return { bits: boneBits(values, d, sp, hu, 3, 1.5, rule === "cta", plates), plainPlanes: 0 };
-  const r = plainBone(values, moved, d, sp);
-  if (planes === nz) return { ...r, plainPlanes: nz };
-  const area = unpack(r.bits, N), enh = unpack(r.enhanced, N);
-  const ruleArea = boneArea(values, d, sp, hu, 3, 1.5, rule === "cta", plates);
+  if (planes === nz) {
+    const r = plainBone(values, moved, d, sp, ok, lowMoved);
+    return { ...r, plainPlanes: nz, ...(halved ? { band: lumenBand(unpack(r.enhanced, N), ok, d), shift } : {}) };
+  }
+  // Each rule only on the planes that take it, and SLAB_EDGE_MM beyond, for what looks across planes (closing, the
+  // pieces): the whole volume twice took ~3 s on a laptop for a CTA from the chest to the vertex, far more on a phone.
+  const m = Math.ceil(SLAB_EDGE_MM / sp[2]);
+  const span = (want: number): [number, number] => {
+    let z0 = 0, z1 = nz - 1;
+    while (ok[z0] !== want) z0++;
+    while (ok[z1] !== want) z1--;
+    return [Math.max(0, z0 - m), Math.min(nz, z1 + 1 + m)];
+  };
+  const part = (a: ArrayLike<number>, z0: number, z1: number) => (a as Int16Array).subarray(z0 * nxy, z1 * nxy);
+  const area = new Uint8Array(N), enh = new Uint8Array(N);
+  const [a0, a1] = span(1);
+  const r = plainBone(part(values, a0, a1), part(moved, a0, a1), [nx, ny, a1 - a0], sp, ok.subarray(a0, a1),
+    lowMoved ? part(lowMoved, a0, a1) : null);
+  area.set(unpack(r.bits, (a1 - a0) * nxy), a0 * nxy);
+  enh.set(unpack(r.enhanced, (a1 - a0) * nxy), a0 * nxy);
+  const band = halved ? lumenBand(enh, ok, d) : undefined;
+  const [b0, b1] = span(0);
+  const ruleArea = boneArea(part(values, b0, b1), [nx, ny, b1 - b0], sp, hu, 3, 1.5, rule === "cta", plates ? plates.subarray(b0 * nxy, b1 * nxy) : null);
   pool.length = 0;
   for (let z = 0; z < nz; z++) {
     if (ok[z]) continue;
-    area.set(ruleArea.subarray(z * nxy, (z + 1) * nxy), z * nxy);
+    area.set(ruleArea.subarray((z - b0) * nxy, (z - b0 + 1) * nxy), z * nxy);
     enh.fill(1, z * nxy, (z + 1) * nxy);
   }
-  return { bits: pack(area), enhanced: pack(enh), plainPlanes: planes };
+  return { bits: pack(area), enhanced: pack(enh), plainPlanes: planes, ...(band ? { band, shift } : {}) };
 }
 
 /**
@@ -613,14 +755,17 @@ export function plainBoneSlabs(values: ArrayLike<number>, plain: ArrayLike<numbe
  * SLAB_MATCH. A CTA from the chest to the vertex: the head lies still while the jaw and neck bend between the scans.
  * Returns the plain values moved per slab (-1024 where no slab lines up) and 1 per plane that lines up.
  */
-export function slabPlain(values: ArrayLike<number>, plain: ArrayLike<number>, [nx, ny, nz]: Dims, sp: R3, tol: R3):
-  { plain: Int16Array | Float32Array; ok: Uint8Array } {
+export function slabPlain(values: ArrayLike<number>, plain: ArrayLike<number>, [nx, ny, nz]: Dims, sp: R3, tol: R3,
+  low: ArrayLike<number> | null = null): { plain: Int16Array | Float32Array; ok: Uint8Array; low: Int16Array | Float32Array | null;
+    shift: Int16Array } {
   const near = boxMax(plain, [nx, ny, nz], tol);
+  const shift = new Int16Array(3 * nz);
   const nxy = nx * ny, N = nxy * nz;
   const out = plain instanceof Int16Array ? new Int16Array(N).fill(-1024) : new Float32Array(N).fill(-1024);
   const ok = new Uint8Array(nz);
   const n = Math.max(1, Math.round(SLAB_MM / sp[2]));
   const reach = [Math.round(SLAB_SHIFT_MM / sp[0]), Math.round(SLAB_SHIFT_MM / sp[1]), Math.round(SLAB_SHIFT_MM / sp[2])];
+  const found: { c: number; off: number[] }[] = [];
   for (let z0 = 0; z0 < nz; z0 += n) {
     const z1 = Math.min(nz, z0 + n);
     const all: number[] = [];
@@ -634,44 +779,58 @@ export function slabPlain(values: ArrayLike<number>, plain: ArrayLike<number>, [
       py.push(Math.floor(i / nx) % ny);
       pz.push(Math.floor(i / nxy));
     }
-    const share = (ox: number, oy: number, oz: number): number => {
+    // exact: plain bone at the cell itself; else within tol
+    const share = (ox: number, oy: number, oz: number, exact: boolean): number => {
       let hit = 0, inside = 0;
       for (let k = 0; k < px.length; k++) {
         const x = px[k] + ox, y = py[k] + oy, z = pz[k] + oz;
         if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) continue;
         inside++;
-        if (near[(z * ny + y) * nx + x] >= 200) hit++;
+        const j = (z * ny + y) * nx + x;
+        if ((exact ? plain[j] : near[j]) >= 200) hit++;
       }
       return inside ? hit / inside : 0;
     };
-    let off = [0, 0, 0], best = share(0, 0, 0);
-    // a slab that lines up as it is stays so: shifted alone it left a step in the bone between two slabs
-    if (best < SLAB_MATCH) {
-      for (const [st, rr] of [[2, reach], [1, [2, 2, 2]]] as [number, number[]][]) {   // every 2nd cell, then near the best
-        const c = off.slice();
-        for (let dz = -rr[2]; dz <= rr[2]; dz += st) for (let dy = -rr[1]; dy <= rr[1]; dy += st) for (let dx = -rr[0]; dx <= rr[0]; dx += st) {
-          const o = [c[0] + dx, c[1] + dy, c[2] + dz];
-          if (Math.abs(o[0]) > reach[0] || Math.abs(o[1]) > reach[1] || Math.abs(o[2]) > reach[2]) continue;  // within reach
-          const s = share(o[0], o[1], o[2]), moved = Math.abs(o[0]) + Math.abs(o[1]) + Math.abs(o[2]);
-          if (s > best || (s === best && moved < Math.abs(off[0]) + Math.abs(off[1]) + Math.abs(off[2]))) [best, off] = [s, o];   // a tie: the smaller move
-        }
+    // The shift that puts the most of the series' bone on plain bone at the cell itself; the share within tol cannot
+    // tell it (real CTA: a slab of the skull base 1.25 mm off had 98 % within tol as it was, and the ICA in its canal,
+    // which the plain scan then held as bone, came out as bone). Whether the slab lines up: the share within tol.
+    let off = [0, 0, 0], best = share(0, 0, 0, true);
+    for (const [st, rr] of [[2, reach], [1, [2, 2, 2]]] as [number, number[]][]) {   // every 2nd cell, then near the best
+      const c = off.slice();
+      for (let dz = -rr[2]; dz <= rr[2]; dz += st) for (let dy = -rr[1]; dy <= rr[1]; dy += st) for (let dx = -rr[0]; dx <= rr[0]; dx += st) {
+        const o = [c[0] + dx, c[1] + dy, c[2] + dz];
+        if (Math.abs(o[0]) > reach[0] || Math.abs(o[1]) > reach[1] || Math.abs(o[2]) > reach[2]) continue;  // within reach
+        const s = share(o[0], o[1], o[2], true), moved = Math.abs(o[0]) + Math.abs(o[1]) + Math.abs(o[2]);
+        if (s > best || (s === best && moved < Math.abs(off[0]) + Math.abs(off[1]) + Math.abs(off[2]))) [best, off] = [s, o];   // a tie: the smaller move
       }
     }
-    if (best < SLAB_MATCH) continue;
+    if (share(off[0], off[1], off[2], false) < SLAB_MATCH) continue;
     ok.fill(1, z0, z1);
-    const [ox, oy, oz] = off;
-    for (let z = z0; z < z1; z++) {
-      const Z = z + oz;
-      if (Z < 0 || Z >= nz) continue;
-      for (let y = 0; y < ny; y++) {
-        const Y = y + oy;
-        if (Y < 0 || Y >= ny) continue;
-        const row = (z * ny + y) * nx, src = (Z * ny + Y) * nx;
-        for (let x = Math.max(0, -ox); x < Math.min(nx, nx - ox); x++) out[row + x] = plain[src + x + ox];
-      }
+    found.push({ c: (z0 + z1 - 1) / 2, off });
+  }
+  const lowOut = low ? (low instanceof Int16Array ? new Int16Array(N).fill(-1024) : new Float32Array(N).fill(-1024)) : null;
+  if (!found.length) return { plain: out, ok, low: lowOut, shift };
+  // each plane takes the shift interpolated between the centres of the slabs around it (np.interp): a slab moved alone
+  // left a step in the bone where it met the next one
+  for (let z = 0; z < nz; z++) {
+    if (!ok[z]) continue;
+    let k = 0;
+    while (k < found.length - 1 && found[k + 1].c <= z) k++;
+    const lo = found[k], hi = found[Math.min(found.length - 1, k + 1)];
+    const t = z <= lo.c || hi === lo ? 0 : z >= hi.c ? 1 : (z - lo.c) / (hi.c - lo.c);
+    const [ox, oy, oz] = [0, 1, 2].map((a) => roundEven(lo.off[a] + t * (hi.off[a] - lo.off[a])));
+    shift.set([ox, oy, oz], 3 * z);
+    const Z = z + oz;
+    if (Z < 0 || Z >= nz) continue;
+    for (let y = 0; y < ny; y++) {
+      const Y = y + oy;
+      if (Y < 0 || Y >= ny) continue;
+      const row = (z * ny + y) * nx, src = (Z * ny + Y) * nx;
+      for (let x = Math.max(0, -ox); x < Math.min(nx, nx - ox); x++) out[row + x] = plain[src + x + ox];
+      if (lowOut && low) for (let x = Math.max(0, -ox); x < Math.min(nx, nx - ox); x++) lowOut[row + x] = low[src + x + ox];
     }
   }
-  return { plain: out, ok };
+  return { plain: out, ok, low: lowOut, shift };
 }
 
 /** Maximum over (2 rx + 1) × (2 ry + 1) × (2 rz + 1) cells: per axis, one cell per pass (dcv/segment.py box_max). */

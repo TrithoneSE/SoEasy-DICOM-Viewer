@@ -123,6 +123,30 @@ for k, (shift, expect) in enumerate(((3, True), (10, False))):
         here = col[:40] >= 500
         check(np.mean((box_max(q[:40], (0, 1, 1)) >= 500)[here]) == 1.0, "  and its bone lies where the series has it (within a voxel)")
 
+# a slab one voxel off lines up within the tolerance as it is, and is still moved to the voxel: left as it was, the lumen
+# of the ICA in its canal lay on the plain scan's bone (real CTA: 1.25 mm off at the skull base, the ICA cut through)
+pl = np.roll(col, 1, axis=2)
+q, ok = venography.slab_plain(pl, col, (1.0, 1.0, 1.0), (1, 1, 1))
+check(ok.all() and np.array_equal(q[:, :, 1:-1] >= 500, col[:, :, 1:-1] >= 500), "slab plain, one voxel off: moved to the voxel")
+
+# the canal lumen joined to the enhanced lumen: a thick piece touching it is lumen; a thin rim, a thick piece apart from it
+# or one on a plane the plain scan does not line up with is not
+from dcv.segment import joined_lumen  # noqa: E402
+edge = np.zeros((40, 30, 30), bool)
+enh = np.zeros(edge.shape, bool)
+enh[5:15, 10:15, 10:15] = True                               # the lumen that enhanced
+edge[15:25, 10:15, 10:15] = True                             # its canal part, above it
+edge[5:15, 9, 9:16] = True                                   # a rim one voxel thin beside it
+edge[5:15, 22:27, 22:27] = True                              # a thick piece apart
+edge[30:38, 10:15, 10:15] = True                             # thick, touching enhanced, on planes without a plain scan
+enh[29, 10:15, 10:15] = True
+planes = np.ones(40, bool)
+planes[28:] = False
+j = joined_lumen(edge, enh, planes, (1.0, 1.0, 1.0))
+check(j[16:24, 11:14, 11:14].all(), "the canal lumen joined to the enhanced lumen is lumen")
+check(not j[5:15, 9].any() and not j[5:15, 22:27, 22:27].any() and not j[30:].any(),
+      "  a thin rim, a piece apart and planes without a plain scan are not")
+
 # fit_bone_curves on every built-in preset: rising, the venography's own
 for p in builtin_presets():
     f = fit_bone_curves(p, BONE_CURVE_FROM_HU)
@@ -132,6 +156,42 @@ for p in builtin_presets():
             check(False, f"{p.name} / {c.name}: points out of order {xs}")
 ven = next(p for p in builtin_presets() if p.venography)
 check(fit_bone_curves(ven, BONE_CURVE_FROM_HU).to_dict() == ven.to_dict(), "the venography keeps its bone curve")
+
+# on a bone lock the vessel curves go on to VESSEL_TOP_HU: a lumen of 450 HU was see-through in "Vessels only"
+from types import SimpleNamespace  # noqa: E402
+from dcv.tf_model import VESSEL_TOP_HU  # noqa: E402
+
+
+def opacity(c, hu):
+    return float(np.interp(hu, [q.x for q in c.points], [q.y for q in c.points], 0, 0))
+
+
+only = next(p for p in builtin_presets() if p.name == "CT Angio - Vessels only")
+v = fit_bone_curves(only, BONE_CURVE_FROM_HU).curves[0]
+check(opacity(v, 450) >= 0.5 and opacity(v, VESSEL_TOP_HU) > 0 and v.points[-1].y == 0,
+      f"Vessels only on a bone lock: a 450 HU lumen drawn ({opacity(v, 450):.2f}), kept to {VESSEL_TOP_HU:.0f} HU")
+check(opacity(only.curves[0], 450) == 0, "  and as the preset comes (no bone lock) it ends at 420 HU")
+
+# the bone area's faint edge against a vessel goes to the normal domain, under every vessel curve; bone stays
+rd = np.zeros((3, 3, 8), np.int16)
+rd[:, :, :3] = 380            # lumen
+rd[:, :, 3] = 60              # soft tissue in the bone area, against it
+rd[:, :, 4] = 160             # the bone's partial-volume edge
+rd[:, :, 5:] = 700            # bone
+br = np.zeros(rd.shape, bool)
+br[:, :, 3:] = True
+fake = SimpleNamespace(render_data=rd, bone_source="plain")
+out = VolumeState._soft_edge_out(fake, br)
+check(not out[:, :, 3].any() and out[:, :, 4:].all() and (rd[:, :, 3] == 60).all(),
+      "the soft tissue against the lumen leaves the bone area, as it is; the edge and bone beyond stay")
+rd2 = rd.copy(); rd2[:, :, 3] = 160
+fake2 = SimpleNamespace(render_data=rd2, bone_source="plain")
+out2 = VolumeState._soft_edge_out(fake2, br.copy())
+check(not out2[:, :, 3].any() and (rd2[:, :, 3] == NOT_VESSEL_HU).all() and out2[:, :, 4:].all(),
+      "  a partial-volume edge against it too, stored under every vessel curve")
+rd3 = rd.copy(); rd3[:, :, 3] = 700
+out3 = VolumeState._soft_edge_out(SimpleNamespace(render_data=rd3, bone_source="plain"), br.copy())
+check(out3[:, :, 3:].all() and (rd3[:, :, 3] == 700).all(), "  bone against the lumen stays bone")
 
 print(f"errors: {errors}")
 sys.exit(1 if errors else 0)

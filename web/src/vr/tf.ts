@@ -176,6 +176,11 @@ export function mrPresets(kind: string | null = null): TransferFunction[] {
   ];
 }
 
+/** The brain structures alone (Brain): no curve, so the scan itself is not drawn. Listed once a series has them. */
+export function brainOnlyPreset(): TransferFunction {
+  return makeTF("Brain structures only", []);
+}
+
 /** MR / modalities without HU: one curve over the upper part of the data range. */
 export function genericPreset(lo: number, hi: number): TransferFunction {
   const r = hi - lo;
@@ -292,19 +297,38 @@ export function fitVesselCurves(tf: TransferFunction, floor: number, peak: numbe
 /** Bone curves start here on a bone area from the plain scan (dcv/segment.py BONE_CURVE_FROM_HU). */
 export const BONE_CURVE_FROM_HU = 200;
 
-/** A copy of tf with the rise of each bone curve moved down to `start` HU, when it starts higher; the venography keeps
- *  its own. For a bone area from the plain scan: all of it is bone, a child's thin bone too, which the presets' 380-450 HU
- *  left out (real infant CT: holes in the spine and face). dcv/tf_model.py fit_bone_curves. */
+/** A copy of tf with the rise of each bone curve moved down to `start` HU, when it starts higher, and each vessel curve
+ *  kept up to VESSEL_TOP_HU; the venography keeps its own. For a bone area from the plain scan: all of it is bone, a
+ *  child's thin bone too, which the presets' 380-450 HU left out (real infant CT: holes in the spine and face).
+ *  dcv/tf_model.py fit_bone_curves. */
 export function fitBoneCurves(tf: TransferFunction, start = BONE_CURVE_FROM_HU): TransferFunction {
   const out = copyTF(tf);
   if (tf.venography) return out;
   for (const c of out.curves) {
+    const p = c.points, last = p[p.length - 1];
+    if (vesselCurve(c) && last.y === 0 && last.x < VESSEL_TOP_HU) {
+      // the bone has its own domain, so a vessel curve need not end where bone begins: a lumen brighter than the
+      // preset's end was see-through (real CTA: an ICA of 410-450 HU on a curve that is 0 from 420 HU came out as a
+      // speckled shell, cut where the lumen was brightest)
+      const keep = p[p.length - 2];
+      p.splice(p.length - 1, 1, { x: VESSEL_TOP_HU, y: keep.y, color: [...keep.color] as RGB },
+        { x: VESSEL_TOP_HU + 200, y: 0, color: [...last.color] as RGB });
+    }
     if (c.layer !== "bone" || c.points.length < 3 || c.points[0].x <= start) continue;
     const shift = start - c.points[0].x;
     c.points[0].x = start;
     c.points[1].x = Math.min(c.points[1].x + shift, c.points[2].x - 1);
   }
   return out;
+}
+
+/** Vessel curves stay up to here on a bone lock (fitBoneCurves), as in "Vessels + Bone". */
+export const VESSEL_TOP_HU = 800;
+
+/** An artery / vessel curve of a preset (not the veins, a layer of their own). */
+function vesselCurve(c: TFCurve): boolean {
+  const n = c.name.toLowerCase();
+  return c.layer === "normal" && c.points.length >= 3 && (n.startsWith("vessel") || n.startsWith("arter"));
 }
 
 /** Where the bone curves start for a bone area from `source` (bone.ts BoneSource): all of it is bone (the plain scan's, a

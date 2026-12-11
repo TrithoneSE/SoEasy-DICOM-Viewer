@@ -8,7 +8,7 @@
  * second full copy in memory); it can be halved in-plane (¼ of the memory) for large volumes.
  */
 import type { Volume } from "../dicom/volume";
-import { ARTERY, BONE_OFFSET, byVoxel, CT_FLOOR, encodeWith, IN_AREA, KEEP, notVesselHu, VEIN, VEIN_MIN_HU, VEIN_OFFSET, voxelRule, type BoneRegion,
+import { ARTERY, BONE_OFFSET, isLumen, byVoxel, CT_FLOOR, encodeWith, IN_AREA, KEEP, notVesselHu, VEIN, VEIN_MIN_HU, VEIN_OFFSET, voxelRule, type BoneRegion,
   type VesselMasks } from "./bone";
 import { encodeVeno, type VenoMasks } from "./venography";
 import type { BrainLayers } from "./brain3d";
@@ -447,8 +447,50 @@ export class VolumeRenderer {
     const paired = bone !== null && m !== null && m.artData !== undefined && m.venData !== undefined;
     // bone from the plain scan: what did not get brighter with contrast is no vessel either (dcv/segment.py)
     const quiet = bone?.enhanced ?? null, hide = notVesselHu(m);
+    // a halved grid: around the lumen the voxel decides, by the plain scan's own voxel (bone.ts BoneLumen)
+    const lum = bone?.lumen ?? null;
     const hard = bone && !m ? this.hard : null, ha = hard?.arteries;
     const mr = ct ? null : this.mr;
+    /** The stored value of voxel (X, Y) of plane Z. */
+    const enc = (Z: number, Y: number, X: number): number => {
+      const k = (Z * vol.rows + Y) * vol.cols + X;
+      let v = d[k];
+      if (ct && v < CT_FLOOR) v = CT_FLOOR;
+      if (mr && v >= mr.floor && !(mr.bits[k >>> 5] & (1 << (k & 31)))) v = mr.hide;
+      let inArea = false, lumen = false;
+      if (bone) {
+        const bi = (Z * bone.ny + Math.floor(Y / bone.f)) * bone.nx + Math.floor(X / bone.f);
+        inArea = (bone.bits[bi >>> 5] & (1 << (bi & 31))) !== 0;
+        if (lum && lum.band[bi >>> 5] & (1 << (bi & 31)) && v > hide && isLumen(lum, bi, X, Y, v)) {
+          lumen = true;
+          inArea = false;
+        }
+        if (!inArea && !lumen && ha && v >= hard!.hu) {
+          const ai = (Z * ha.ny + Math.floor(Y / ha.f)) * ha.nx + Math.floor(X / ha.f);
+          if (!(ha.bits[ai >>> 5] & (1 << (ai & 31)))) inArea = true;
+        }
+        if (quiet && !inArea && !lumen && v > hide && !(quiet[bi >>> 5] & (1 << (bi & 31)))) v = hide;
+      }
+      // most voxels: no vessels, or in the bone area and below any vessel (encodeCT)
+      if (!m || (inArea && (!paired || v < VEIN_MIN_HU))) return inArea ? -BONE_OFFSET - v : v;
+      const vi = (Z * m.arteries.ny + Math.floor(Y / m.arteries.f)) * m.arteries.nx + Math.floor(X / m.arteries.f);
+      const bit = 1 << (vi & 31), w = vi >>> 5;
+      let isA = (m.arteries.bits[w] & bit) !== 0, isV = (m.veins.bits[w] & bit) !== 0;
+      if (paired && v >= VEIN_MIN_HU) {
+        const onEdge = edge !== undefined && (edge.bits[w] & bit) !== 0;
+        if (!lumen && byVoxel(m, v, inArea, isA, onEdge)) {
+          const r = voxelRule(m, d, vol.cols, slice, k, v, inArea, isA, isV, onEdge);
+          if (r === IN_AREA) inArea = true;
+          else if (r !== KEEP) {
+            inArea = false;
+            isA = r === ARTERY;
+            isV = r === VEIN;
+          }
+        }
+        if (inArea) return -BONE_OFFSET - v;
+      }
+      return encodeWith(m, v, isA, isV, k, !!bone);
+    };
     for (let c0 = z0; c0 < z1; c0 += chunk) {
       const c1 = Math.min(z1, c0 + chunk);
       let o = 0;
@@ -456,8 +498,6 @@ export class VolumeRenderer {
         for (let y = 0; y < ny; y++) {
           const Z = sz0 + z, Y = sy0 + y * f;
           const row = (Z * vol.rows + Y) * vol.cols + sx0;
-          const by = bone ? (Z * bone.ny + Math.floor(Y / bone.f)) * bone.nx : 0;
-          const vr = this.vessels ? (Z * this.vessels.arteries.ny + Math.floor(Y / this.vessels.arteries.f)) * this.vessels.arteries.nx : 0;
           const ri = (z * ny + y) * nx;
           if (veno) {
             const vb = (Z * veno.ny + Math.floor(Y / veno.f)) * veno.nx;
@@ -479,46 +519,20 @@ export class VolumeRenderer {
               buf[o++] = air;
               continue;
             }
-            let v = d[row + x * f];
-            if (ct && v < CT_FLOOR) v = CT_FLOOR;
-            if (mr && v >= mr.floor) {
-              const k = row + x * f;
-              if (!(mr.bits[k >>> 5] & (1 << (k & 31)))) v = mr.hide;
-            }
-            let inArea = false;
-            if (bone) {
-              const bi = by + Math.floor((sx0 + x * f) / bone.f);
-              inArea = (bone.bits[bi >>> 5] & (1 << (bi & 31))) !== 0;
-              if (!inArea && ha && v >= hard!.hu) {
-                const ai = (Z * ha.ny + Math.floor(Y / ha.f)) * ha.nx + Math.floor((sx0 + x * f) / ha.f);
-                if (!(ha.bits[ai >>> 5] & (1 << (ai & 31)))) inArea = true;
-              }
-              if (quiet && !inArea && v > hide && !(quiet[bi >>> 5] & (1 << (bi & 31)))) v = hide;
-            }
-            // most voxels: no vessels, or in the bone area and below any vessel (encodeCT, inlined here for speed)
-            if (!m || (inArea && (!paired || v < VEIN_MIN_HU))) {
-              buf[o++] = inArea ? -BONE_OFFSET - v : v;
-              continue;
-            }
-            const vi = vr + Math.floor((sx0 + x * f) / m.arteries.f), bit = 1 << (vi & 31), w = vi >>> 5;
-            let isA = (m.arteries.bits[w] & bit) !== 0, isV = (m.veins.bits[w] & bit) !== 0;
-            if (paired && v >= VEIN_MIN_HU) {
-              const onEdge = edge !== undefined && (edge.bits[w] & bit) !== 0;
-              if (byVoxel(m, v, inArea, isA, onEdge)) {
-                const r = voxelRule(m, d, vol.cols, slice, row + x * f, v, inArea, isA, isV, onEdge);
-                if (r === IN_AREA) inArea = true;
-                else if (r !== KEEP) {
-                  inArea = false;
-                  isA = r === ARTERY;
-                  isV = r === VEIN;
+            const X = sx0 + x * f;
+            let e = enc(Z, Y, X);
+            if (f > 1 && ct) {
+              // the texture keeps one voxel of f × f: a vessel among them wins, or a vessel a voxel or two wide (dotted
+              // where it runs along bone) dropped out of the picture on a phone (real CTA: an aneurysm's neck)
+              for (let dy = 0; dy < f; dy++) {
+                for (let dx = dy ? 0 : 1; dx < f; dx++) {
+                  if (X + dx >= vol.cols || Y + dy >= vol.rows || d[(Z * vol.rows + Y + dy) * vol.cols + X + dx] < VEIN_MIN_HU) continue;
+                  const e2 = enc(Z, Y + dy, X + dx);
+                  if (e2 >= VEIN_MIN_HU && e2 > e) e = e2;
                 }
               }
-              if (inArea) {
-                buf[o++] = -BONE_OFFSET - v;
-                continue;
-              }
             }
-            buf[o++] = encodeWith(m, v, isA, isV, row + x * f, !!bone);
+            buf[o++] = e;
           }
         }
       }

@@ -1,9 +1,10 @@
 """3D snapshots and movies.
 
 A snapshot stores the camera (orientation, position, zoom), the crop box, the color preset, the render mode /
-global opacity and a thumbnail.
-Clicking a snapshot restores it; a movie flies through the snapshots in list order (camera on a spline, crop box
-interpolated, colors switching half way) and is written as an animated GIF or a numbered PNG sequence.
+global opacity, the scalpel's cuts and a thumbnail.
+Clicking a snapshot restores it (not its cuts); a movie flies through the snapshots in list order (camera on a spline,
+crop box interpolated, colors and cuts switching half way) and is written as an animated GIF or a numbered PNG
+sequence.
 Snapshot files: *.se3d (JSON, thumbnails as base64 PNG).
 """
 
@@ -12,6 +13,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import zlib
 
 import numpy as np
 from . import vtk_lite as vtk
@@ -99,7 +101,29 @@ def capture(vw):
     """Snapshot of a VRWindow."""
     vr = vw.vr
     return dict(camera=_camera(vr.renderer.GetActiveCamera()), crop=_crop(vr), tf=vw.state.tf.to_dict(),
-                gain=vw.state.gain, blend=vw._blend, thumb=_thumb_png(grab_rgb(vr)))
+                gain=vw.state.gain, blend=vw._blend, cuts=_cuts(vw.state), thumb=_thumb_png(grab_rgb(vr)))
+
+
+def _cuts(state):
+    """The scalpel's cuts (state.removed) packed and compressed (a few blocks: tens of kB), None: nothing cut."""
+    r = state.removed
+    return None if r is None or not r.any() else zlib.compress(np.packbits(r).tobytes(), 1)
+
+
+def _apply_cuts(vw, cuts):
+    """Put the cuts of a snapshot back for a movie: a movie made after crop, then scalpel showed the cut head from its
+    first frame on. The 3D copy is made again only when they differ; the caller renders."""
+    st = vw.state
+    removed = None
+    if cuts is not None:
+        n = int(np.prod(st.vol.shape))
+        removed = np.unpackbits(np.frombuffer(zlib.decompress(cuts), np.uint8))[:n].reshape(st.vol.shape)
+    cur = st.removed if st.removed is not None and st.removed.any() else None
+    if (cur is None and removed is None) or (cur is not None and removed is not None and np.array_equal(cur, removed)):
+        return
+    st.removed = removed
+    st.update_render_data()
+    vw.vr.refresh_data(render=False)
 
 
 def apply(vw, snap, colors=True, crop=True):
@@ -137,9 +161,14 @@ def _movie_box(snap):
 
 
 # ----------------------------------------------------------------- files
+def _b64(b):
+    return None if b is None else base64.b64encode(b).decode("ascii")
+
+
 def save_file(path, snaps, movie):
     data = dict(format="SoEasy 3D snapshots", version=1, movie=movie,
-                snapshots=[{**s, "thumb": base64.b64encode(s["thumb"]).decode("ascii")} for s in snaps])
+                snapshots=[{**s, "thumb": _b64(s["thumb"]), **({"cuts": _b64(s["cuts"])} if "cuts" in s else {})}
+                           for s in snaps])
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f)
 
@@ -149,7 +178,10 @@ def load_file(path):
         data = json.load(f)
     if data.get("format") != "SoEasy 3D snapshots":
         raise ValueError("Not a SoEasy 3D snapshot file.")
-    snaps = [{**s, "thumb": base64.b64decode(s["thumb"])} for s in data.get("snapshots", [])]
+    # a file from before 1.0.8 has no cuts: its movie keeps the cuts on screen, as it did
+    snaps = [{**s, "thumb": base64.b64decode(s["thumb"]),
+              **({"cuts": None if s["cuts"] is None else base64.b64decode(s["cuts"])} if "cuts" in s else {})}
+             for s in data.get("snapshots", [])]
     return snaps, data.get("movie") or {}
 
 
@@ -201,6 +233,8 @@ def make_movie(vw, snaps, movie, path, progress=None):
                 if progress.cancelled():
                     return 0
             if ci_idx != color_of:
+                if "cuts" in snaps[ci_idx]:
+                    _apply_cuts(vw, snaps[ci_idx]["cuts"])
                 apply(vw, snaps[ci_idx], colors=True, crop=not have_box)
                 color_of = ci_idx
             ci.InterpolateCamera(t, vr.renderer.GetActiveCamera())
@@ -228,6 +262,7 @@ def make_movie(vw, snaps, movie, path, progress=None):
     finally:
         if have_box and not saved["crop"].get("matrix"):
             saved["crop"]["matrix"] = _movie_box({})      # the box was made for the movie: back to the whole volume
+        _apply_cuts(vw, saved["cuts"])
         apply(vw, saved, colors=True)
     return written
 

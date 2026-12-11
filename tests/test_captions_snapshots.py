@@ -355,6 +355,32 @@ def run():
             k = min(int(t), len(keys) - 2)
             dev.append(np.abs(m - ((1 - (t - k)) * keys[k] + (t - k) * keys[k + 1])).max())
         check(max(dev) < 0.05, f"turned + shortened box follows its snapshots (largest deviation {max(dev):.2f})")
+        # scalpel cuts follow their snapshot: a movie from an uncut view to a cut one starts uncut
+        st3 = vw.state
+        st3.removed = None
+        st3.update_render_data()
+        vr.refresh_data()
+        s_uncut = snapshots.capture(vw)
+        cut = np.zeros(st3.vol.shape, bool)
+        cut[:, : st3.vol.shape[1] // 2] = True
+        st3.apply_cut(cut)
+        vr.refresh_data()
+        s_cut = snapshots.capture(vw)
+        cut_seen = []
+
+        class CutProbe(Probe):                            # cuts of the frame drawn before this call
+            def __call__(self, i, total):
+                cut_seen.append(st3.removed is not None and bool(st3.removed.any()))
+
+        snapshots.make_movie(vw, [s_uncut, s_cut], dict(frames=4, hold=1, fps=10, width=160, loop=False),
+                             os.path.join(out_dir, "movie3.gif"), CutProbe())
+        check(cut_seen[1:3] == [False, False] and cut_seen[-1] and bool(st3.removed.any())
+              and np.array_equal(st3.removed.astype(bool), cut),
+              f"movie: the cut shows from its own snapshot on, and stays after (frames cut: {cut_seen[1:]})")
+        path = os.path.join(out_dir, "snaps_cut.se3d")
+        snapshots.save_file(path, [s_uncut, s_cut], {})
+        snaps4, _ = snapshots.load_file(path)
+        check(snaps4[0]["cuts"] is None and snaps4[1]["cuts"] == s_cut["cuts"], "snapshot file keeps the cuts")
         vw.grab().save(os.path.join(out_dir, "vr.png"))
     except Exception:
         traceback.print_exc()

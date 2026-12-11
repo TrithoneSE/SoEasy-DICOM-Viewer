@@ -14,7 +14,8 @@ import type { V3 } from "../geometry";
 import type { Volume } from "../dicom/volume";
 import { sequenceKind } from "../vr/mr";
 import { pyRound } from "./brainpost";
-import { runNetwork, structures, type BrainResult } from "./brainct";
+import { isComputer, markRunning, runNetwork, structures, type BrainResult } from "./brainct";
+import { readOnnxWeights, runMeshNetGpu } from "./brainmr.gpu";
 
 const N = 256;
 /** MR kinds the network is not for (dcv/brain.py NOT_BRAIN_SERIES). */
@@ -196,9 +197,28 @@ export async function segmentMr(vol: Volume, say: (text: string, f?: number) => 
   say("Putting the series on the network's 1 mm grid…");
   await new Promise((r) => setTimeout(r, 0));
   const x = normalise(conform(vol, scale255(vol.data)));
-  const { labels: lab, netMs } = await runNetwork("mr", x, [N, N, N], null, say);
+  const { labels: lab, netMs } = isComputer() ? await runNetwork("mr", x, [N, N, N], null, say) : await onGpu(x, say);
   say("Putting the labels back on the series…");
   await new Promise((r) => setTimeout(r, 0));
   const labels = toSeries(lab, vol);
   return { labels, list: structures(labels, vol), warn: null, netMs, totalMs: performance.now() - t0 };
+}
+
+/** The network on the graphics chip (brainmr.gpu.ts): phones and tablets, whose browsers cannot hold the processor
+ *  build's memory. */
+async function onGpu(x: Float32Array, say: (text: string, f?: number) => void): Promise<{ labels: Uint8Array; netMs: number }> {
+  say("Loading the network…");
+  const r = await fetch(new URL("ctbrain/mrbrain.onnx", document.baseURI));
+  if (!r.ok) throw new Error(`The network is not on this site (${r.status}).`);
+  const weights = readOnnxWeights(new Uint8Array(await r.arrayBuffer()));
+  const t = performance.now();
+  markRunning(true);
+  try {
+    const labels = await runMeshNetGpu(x, [N, N, N], weights, say);
+    return { labels, netMs: performance.now() - t };
+  } catch (e) {
+    throw new Error(`The network could not run on this device's graphics chip: ${e instanceof Error ? e.message : e}`);
+  } finally {
+    markRunning(false);
+  }
 }

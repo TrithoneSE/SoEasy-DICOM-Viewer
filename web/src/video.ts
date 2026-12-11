@@ -10,6 +10,8 @@
 import { firstHeader, seriesCount, type Series } from "./dicom/scan";
 import type { Volume } from "./dicom/volume";
 import { Viewport } from "./view/viewport";
+import { DEFAULT_MOVIE, movieFrames, type MovieSettings } from "./vr/movie";
+import type { VRView } from "./vr/view3d";
 
 // ------------------------------------------------------------------------------------------- MP4 muxer
 
@@ -337,6 +339,98 @@ export function openVideoExport(view: Viewport, toast: (t: string) => void, useS
     if (busy) return;
     dlg.addEventListener("close", () => allRuns?.(), { once: true });   // after this dialog has emptied itself
     dlg.close();
+  });
+  dlg.addEventListener("cancel", (e) => {
+    if (busy) {
+      e.preventDefault();
+      cancel = true;
+    }
+  });
+  dlg.addEventListener("close", () => (dlg.innerHTML = ""), { once: true });
+  dlg.showModal();
+}
+
+// ------------------------------------------------------------------------------ 3D snapshot movie (dcv/snapshots.py)
+
+let movieSettings: MovieSettings = { ...DEFAULT_MOVIE };
+
+/** A fly-through of the 3D snapshots (camera and crop moving, colours and scalpel cuts switching half way), written as
+ *  an MP4 the size of the 3D view (at most 1920 px across) and saved. */
+export function openMovieExport(v: VRView, toast: (t: string) => void, useShareSheet = false): void {
+  if (v.snapshots.length < 2) {
+    toast("A movie needs two snapshots or more: + Snapshot keeps the view");
+    return;
+  }
+  const dlg = document.getElementById("video") as HTMLDialogElement;
+  const m = movieSettings;
+  dlg.innerHTML = `
+    <h2>3D movie</h2>
+    <div class="col-form">
+      <label>Between two snapshots <input id="mov-frames" type="number" min="2" max="600" value="${m.frames}" /> frames</label>
+      <label>Pause on each <input id="mov-hold" type="number" min="0" max="600" value="${m.hold}" /> frames</label>
+      <label>Speed <input id="mov-fps" type="number" min="1" max="60" value="${m.fps}" /> frames/s</label>
+      <label class="check"><input id="mov-loop" type="checkbox"${m.loop ? " checked" : ""} /> Back to the first snapshot at the end</label>
+    </div>
+    <p id="mov-info">Flies through the ${v.snapshots.length} snapshots in order: the camera and the crop box move, colours and scalpel cuts change half way to each snapshot. MP4 (H.264) plays in PowerPoint, phones and browsers.</p>
+    <progress id="mov-progress" value="0" max="1" hidden></progress>
+    <div class="col-actions">
+      <button id="mov-save" type="button" class="big">Save movie</button>
+      <button id="mov-close" type="button" class="big secondary">Close</button>
+    </div>`;
+  const el = <T extends HTMLElement>(id: string) => dlg.querySelector<T>(`#${id}`)!;
+  const num = (id: string, lo: number, hi: number, d: number) => {
+    const x = +el<HTMLInputElement>(id).value;
+    return Number.isFinite(x) && el<HTMLInputElement>(id).value !== "" ? Math.max(lo, Math.min(hi, Math.round(x))) : d;
+  };
+  const bar = el<HTMLProgressElement>("mov-progress"), save = el<HTMLButtonElement>("mov-save"), close = el<HTMLButtonElement>("mov-close");
+  let busy = false, cancel = false;
+  save.addEventListener("click", async () => {
+    if (busy) return;
+    movieSettings = { frames: num("mov-frames", 2, 600, m.frames), hold: num("mov-hold", 0, 600, m.hold),
+      fps: num("mov-fps", 1, 60, m.fps), loop: el<HTMLInputElement>("mov-loop").checked };
+    const { frames, order } = movieFrames(v.snapshots.length, movieSettings);
+    busy = true;
+    cancel = false;
+    save.disabled = true;
+    close.textContent = "Cancel";
+    bar.hidden = false;
+    bar.max = frames.length;
+    const restore = v.movieStart();
+    const k = Math.min(1, 1920 / Math.max(v.canvas.width, v.canvas.height));
+    const w = even(v.canvas.width * k), h = even(v.canvas.height * k);
+    const draw: DrawFrame = async (i, ctx) => {
+      v.movieFrame(order, frames[i][0], frames[i][1]);
+      ctx.drawImage(v.canvas, 0, 0, w, h);
+    };
+    const progress = (i: number) => {
+      bar.value = i;
+      return !cancel;
+    };
+    try {
+      const mp4 = await mp4Supported(w, h);
+      const blob = mp4 ? await encodeMp4(frames.length, w, h, movieSettings.fps, draw, progress)
+        : await recordWebm(frames.length, w, h, movieSettings.fps, draw, progress);
+      if (blob) {
+        const file = new File([blob], `${safeName((v.vol?.description ?? "3D") + " movie")}.${mp4 ? "mp4" : "webm"}`, { type: blob.type });
+        await saveFile(file, useShareSheet);
+        toast(`Movie saved: ${file.name} (${frames.length} frames, ${(blob.size / 1e6).toFixed(1)} MB)`);
+        dlg.close();
+      }
+    } catch (e) {
+      toast(`Could not write the movie: ${(e as Error).message ?? e}`);
+    } finally {
+      restore();
+      busy = false;
+      if (dlg.open) {
+        save.disabled = false;
+        close.textContent = "Close";
+        bar.hidden = true;
+      }
+    }
+  });
+  close.addEventListener("click", () => {
+    if (busy) cancel = true;
+    else dlg.close();
   });
   dlg.addEventListener("cancel", (e) => {
     if (busy) {

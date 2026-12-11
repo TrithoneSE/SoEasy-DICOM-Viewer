@@ -48,7 +48,7 @@ jobs:
         with:
           name: SoEasy-DICOM-Viewer-windows
           path: |
-            dist/*-Setup.exe
+            dist/*-Setup-x64.exe
             dist/*-portable.zip
             dist/SHA256SUMS.txt
             packaging/build/selftest_*.txt
@@ -58,7 +58,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           draft: true
+          # shown in the viewer's update dialog, also by 1.0.6 / 1.0.7, which must be told to download by hand
+          body_path: packaging/release_notes.md
           files: |
-            dist/*-Setup.exe
+            dist/*-Setup-x64.exe
             dist/*-portable.zip
             dist/SHA256SUMS.txt

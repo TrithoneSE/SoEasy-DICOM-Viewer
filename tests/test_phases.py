@@ -28,6 +28,25 @@ check(phases.phase_of_name("CTA Carotis/COW 0.625mm VENA") == "venous", "VENA = 
 check(phases.phase_of_name("CTA Carotis/COW 0.625mm ARTER") == "arterial", "ARTER = arterial")
 check(phases.phase_of_name("PRE KONTRAS 0.625 mm NK") == "native", "PRE ... NK = native")
 check(phases.phase_of_name("Ventricle") is None, "a word that only starts like VEN is no phase")
+
+# a sinus seed that washes out as the neck arteries do is an artery: a giant aneurysm against the skull base is as thick
+# and as close to the inner table as a sinus (real CTA: 0.30 of its enhancement kept, neck arteries 0.25, sinuses 0.63)
+A = np.full((130, 30, 30), 40.0, np.float32)
+V = A.copy()
+bone = np.zeros(A.shape, bool)
+bone[129] = True                                             # the vertex: the neck is 120-220 mm under it
+vessel = np.zeros(A.shape, bool)
+vessel[19:69, 5:10, 5:10] = True                             # a neck artery
+A[19:69, 5:10, 5:10], V[19:69, 5:10, 5:10] = 400, 100        # keeps 0.17
+seeds = np.zeros(A.shape, bool)
+seeds[100:108, 5:12, 15:22] = True                           # the aneurysm: keeps 0.30
+A[100:108, 5:12, 15:22], V[100:108, 5:12, 15:22] = 370, 140
+seeds[100:108, 20:27, 5:12] = True                           # a sinus: keeps 0.66
+A[100:108, 20:27, 5:12], V[100:108, 20:27, 5:12] = 224, 162
+vessel |= seeds
+kept = phases._sinus_by_time(seeds, A, V, None, None, vessel, bone, (2.0, 2.0, 2.0))
+check(not kept[100:108, 5:12, 15:22].any(), "a sinus seed washing out like the neck arteries (an aneurysm) is no sinus")
+check(kept[100:108, 20:27, 5:12].all(), "  a sinus keeping its contrast stays one")
 check(phases.phase_of_name("Brain 0.625 mm  NC") == "native", "NC = native")
 check(phases.has_contrast_name("Helical Head 0.625mm + CM") and not phases.has_contrast_name("Helical Head 0.625mm"),
       "'+ CM' says contrast, the plain name does not")

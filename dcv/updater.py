@@ -29,6 +29,10 @@ API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 APPDIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "DicomColorViewer")
 SETTINGS = os.path.join(APPDIR, "update.json")
 NO_WINDOW = 0x08000000                       # CREATE_NO_WINDOW: curl / PowerShell without a console flashing up
+# The installer asset this updater downloads. 1.0.6 and 1.0.7 look for '-Setup.exe' and cannot run it (see
+# run_script), so from 1.0.8 on the installer is named '...-Setup-x64.exe': those versions find no installer and show
+# the release page, whose notes say to download it by hand.
+INSTALLER_SUFFIX = "-Setup-x64.exe"
 
 
 class UpdateError(RuntimeError):
@@ -44,7 +48,7 @@ class Release:
     assets: dict = field(default_factory=dict)       # name -> (download url, size in bytes)
 
     def asset(self, suffix):
-        """(name, url, size) of the first asset whose name ends with `suffix` (e.g. '-Setup.exe'), or None."""
+        """(name, url, size) of the first asset whose name ends with `suffix` (e.g. '-Setup-x64.exe'), or None."""
         for name, (url, size) in self.assets.items():
             if name.lower().endswith(suffix.lower()):
                 return name, url, size
@@ -243,16 +247,26 @@ def installer_script(setup, exe, pid):
     ])
 
 
+def run_script(path):
+    """Start a PowerShell script hidden, in its own process group, so it outlives the viewer.
+
+    Not DETACHED_PROCESS: Windows PowerShell started without any console exits at once with code 0 and runs
+    nothing (1.0.6 / 1.0.7 did that, so "Install now" did nothing). CREATE_NO_WINDOW gives it a console that is
+    never shown, and a process on Windows is not ended when the one that started it quits."""
+    group = 0x00000200                             # CREATE_NEW_PROCESS_GROUP
+    return subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle",
+                             "Hidden", "-File", path], creationflags=group | NO_WINDOW, close_fds=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def start_installer(setup, exe=None, pid=None):
-    """Write and start the script above (detached, hidden). The caller then quits the viewer."""
+    """Write and start the script above (hidden). The caller then quits the viewer."""
     exe = exe or os.path.abspath(sys.executable)
     pid = pid or os.getpid()
     path = os.path.join(tempfile.gettempdir(), f"soeasy-update-{os.getpid()}.ps1")
     with open(path, "w", encoding="utf-8-sig") as f:
         f.write(installer_script(setup, exe, pid))
-    detached = 0x00000008 | 0x00000200            # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-    subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
-                      "-File", path], creationflags=detached | NO_WINDOW, close_fds=True)
+    run_script(path)
     return path
 
 
@@ -265,7 +279,7 @@ def update_dialog(parent, release):
     from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QMessageBox, QProgressDialog,
                                    QPushButton, QTextBrowser, QVBoxLayout)
     kind = install_kind()
-    setup = release.asset("-Setup.exe")
+    setup = release.asset(INSTALLER_SUFFIX)
     can_install = kind == "installed" and setup is not None and curl_exe() is not None
     dlg = QDialog(parent)
     dlg.setWindowTitle("Update available")

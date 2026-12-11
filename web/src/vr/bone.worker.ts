@@ -11,6 +11,8 @@ export interface BoneRequest {
   values: Int16Array | Float32Array;
   /** The plain scan on the same grid, for source "plain". */
   plain: Int16Array | Float32Array | null;
+  /** Its darkest value per cell, on a halved grid (bone.ts plainGridLowOf); null on the full grid. */
+  plainLow?: Int16Array | Float32Array | null;
   dims: [number, number, number];
   spacing: [number, number, number];
   hu: number;
@@ -31,11 +33,14 @@ const ctx = self as unknown as {
 };
 
 ctx.onmessage = (e: MessageEvent<BoneRequest>) => {
-  const { id, values, plain, dims, spacing, hu, source, f, pooled, rule, whole } = e.data;
+  const { id, values, plain, plainLow, dims, spacing, hu, source, f, pooled, rule, whole } = e.data;
   try {
     if (source === "plain" && plain) {
-      const { bits, enhanced, plainPlanes } = plainBoneSlabs(values, plain, dims, spacing, hu, rule, whole, null);
-      ctx.postMessage({ id, bits, enhanced, plainPlanes }, enhanced ? [bits.buffer, enhanced.buffer] : [bits.buffer]);
+      const { bits, enhanced, plainPlanes, band, shift } = plainBoneSlabs(values, plain, dims, spacing, hu, rule, whole, null,
+        plainLow ?? null, f > 1);
+      const transfer: Transferable[] = [bits.buffer];
+      for (const a of [enhanced, band, shift]) if (a) transfer.push(a.buffer);
+      ctx.postMessage({ id, bits, enhanced, plainPlanes, band, shift }, transfer);
       return;
     }
     // a newborn's skull: its plates by shape, found here too (seconds on a phone)

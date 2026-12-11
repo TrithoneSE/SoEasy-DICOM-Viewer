@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BONE_OFFSET, encodeCT, encodeWith, maskAt, VEIN_MIN_HU, VEIN_OFFSET, type VesselMasks } from "../src/vr/bone";
-import { classifyPhases, compete, isPhasePair, phaseOfName, sinusMasks } from "../src/vr/phases";
+import { classifyPhases, compete, isPhasePair, phaseOfName, sinusByTime, sinusMasks } from "../src/vr/phases";
 import { measureLines, polylineMm } from "../src/view/measure";
 import type { Volume } from "../src/dicom/volume";
 
@@ -230,5 +230,27 @@ describe("the bone area's edge, voxel by voxel (both phases)", () => {
     expect(at(masks(row), 3, false, false, true, false)).toBe(40);
     expect(at(masks(row), 3, false, false, true, false)).toBeLessThan(VEIN_MIN_HU);
     expect(at(masks(row), 0, false, true, false, false)).toBe(-BONE_OFFSET - 1200);
+  });
+});
+
+describe("sinusByTime", () => {
+  it("a sinus core washing out as the neck arteries do (a giant aneurysm on the skull base) is no sinus", () => {
+    // as tests/test_phases.py: neck arteries keep 0.17, the aneurysm 0.30, a sinus 0.66 (real CTA: 0.25, 0.30, 0.63)
+    const d: [number, number, number] = [30, 30, 20], N = 30 * 30 * 20;
+    const seeds = new Uint8Array(N), share = new Float32Array(N);
+    const box = (z0: number, z1: number, y0: number, y1: number, x0: number, x1: number, v: number) => {
+      for (let z = z0; z < z1; z++) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+        const i = (z * 30 + y) * 30 + x;
+        seeds[i] = 1;
+        share[i] = v;
+      }
+    };
+    box(5, 13, 5, 12, 15, 22, 0.3);
+    box(5, 13, 20, 27, 5, 12, 0.66);
+    const neck = new Array(200).fill(0.17);
+    expect(sinusByTime(seeds, (i) => share[i], neck, d)).toBe(true);
+    expect(seeds[(8 * 30 + 8) * 30 + 18]).toBe(0);
+    expect(seeds[(8 * 30 + 23) * 30 + 8]).toBe(1);
+    expect(sinusByTime(seeds, (i) => share[i], neck.slice(0, 10), d)).toBe(false);   // too few neck cells: no bar
   });
 });

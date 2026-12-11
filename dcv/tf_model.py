@@ -172,19 +172,34 @@ def fit_vessel_curves(tf, floor, peak):
 
 
 def fit_bone_curves(tf, start):
-    """A copy of tf with the rise of each bone curve moved down to start HU, when it starts higher; the venography
-    keeps its own. For a bone area taken from the plain scan (segment.VolumeState.bone_source): all of it is bone, a
+    """A copy of tf with the rise of each bone curve moved down to start HU, when it starts higher, and each vessel
+    curve kept up to VESSEL_TOP_HU; the venography keeps its own. For a bone area taken from the plain scan (segment.VolumeState.bone_source): all of it is bone, a
     child's thin bone too, which the presets' 380-450 HU left out (real infant CT: holes in the spine and face)."""
     out = tf.copy()
     if getattr(tf, "venography", False):
         return out
     for c in out.curves:
+        if _vessel_curve(c) and c.points[-1].y == 0 and c.points[-1].x < VESSEL_TOP_HU:
+            # the bone has its own domain, so a vessel curve need not end where bone begins: a lumen brighter than
+            # the preset's end was see-through (real CTA: an ICA of 410-450 HU on a curve that is 0 from 420 HU came
+            # out as a speckled shell, cut where the lumen was brightest)
+            last, keep = c.points[-1], c.points[-2]
+            c.points[-1:] = [TFPoint(VESSEL_TOP_HU, keep.y, keep.color), TFPoint(VESSEL_TOP_HU + 200, 0.0, last.color)]
         if c.layer != "bone" or len(c.points) < 3 or c.points[0].x <= start:
             continue
         shift = start - c.points[0].x
         c.points[0].x = start
         c.points[1].x = min(c.points[1].x + shift, c.points[2].x - 1)
     return out
+
+
+VESSEL_TOP_HU = 800.0   # vessel curves stay up to here on a bone lock (fit_bone_curves), as in "Vessels + Bone"
+
+
+def _vessel_curve(c):
+    """An artery / vessel curve of a preset (not the veins, a layer of their own)."""
+    n = c.name.lower()
+    return c.layer == "normal" and len(c.points) >= 3 and (n.startswith("vessel") or n.startswith("arter"))
 
 
 def unchanged_builtin(tf):

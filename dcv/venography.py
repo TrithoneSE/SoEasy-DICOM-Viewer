@@ -324,19 +324,22 @@ SLAB_SHIFT_MM = 4.0     # each slab moved by up to this
 SLAB_POINTS = 6000      # bone points per slab that score a shift
 
 
-def slab_plain(plain, src, spacing, tol):
-    """The plain scan (on src's grid) lined up with src slab by slab: SLAB_MM along z, each slab moved by up to
-    SLAB_SHIFT_MM, and which planes then line up: the share of src's bone (>= 300 HU) with plain bone (>= 200 HU) within
-    tol voxels (z, y, x) reaches MATCH_MIN. A CTA from the chest to the vertex: the head lies still while the jaw and neck
-    bend between the scans (real CTA: the head 0.94-1.0, the whole 0.79 even after register()). Returns (plain moved per
-    slab, -1024 where no slab lines up; bool per plane)."""
+def slab_shifts(plain, src, spacing, tol):
+    """The shift (voxels z, y, x) of the plain scan onto src, slab by slab along z (SLAB_MM, each by up to SLAB_SHIFT_MM):
+    [(z0, z1, shift)] of the slabs that line up, i.e. the share of src's bone (>= 300 HU) with plain bone (>= 200 HU)
+    within tol voxels reaches MATCH_MIN once shifted.
+
+    The shift itself is the one that puts the most of that bone on plain bone at the voxel itself. The share within tol
+    cannot tell it: real CTA, a slab of the skull base 1.25 mm off had 98 % of its bone within tol as it was (83 % at the
+    voxel itself, 96 % moved), so it was left as it was, and the lumen of the ICA in its canal, which the plain scan then
+    held as bone, came out as bone (the ICA cut through at the skull base)."""
     from .segment import box_max
     near = box_max(plain, tol) >= 200
-    out = np.full(src.shape, -1024, plain.dtype)
-    ok = np.zeros(src.shape[0], bool)
+    exact = plain >= 200
     n = max(1, int(round(SLAB_MM / spacing[0])))
     reach = [int(round(SLAB_SHIFT_MM / s)) for s in spacing]
     shape = np.array(src.shape)
+    found = []
     for z0 in range(0, src.shape[0], n):
         z1 = min(src.shape[0], z0 + n)
         pts = np.argwhere(src[z0:z1] >= 300)
@@ -345,14 +348,13 @@ def slab_plain(plain, src, spacing, tol):
         pts = pts[::max(1, len(pts) // SLAB_POINTS)]           # every k-th, as the web takes them
         pts[:, 0] += z0
 
-        def share(off):
+        def share(mask, off):
             q = pts + off
             inside = np.all((q >= 0) & (q < shape), axis=1)
-            return float(np.mean(near[tuple(q[inside].T)])) if inside.any() else 0.0
+            return float(np.mean(mask[tuple(q[inside].T)])) if inside.any() else 0.0
         off = np.zeros(3, int)
-        best = share(off)
-        # a slab that lines up as it is stays so: shifted alone it left a step in the bone between two slabs
-        for step, rr in (() if best >= MATCH_MIN else ((2, reach), (1, (2, 2, 2)))):   # every 2nd voxel, then near the best
+        best = share(exact, off)
+        for step, rr in ((2, reach), (1, (2, 2, 2))):           # every 2nd voxel, then near the best
             centre = off.copy()
             for dz in range(-rr[0], rr[0] + 1, step):
                 for dy in range(-rr[1], rr[1] + 1, step):
@@ -360,21 +362,39 @@ def slab_plain(plain, src, spacing, tol):
                         o = centre + np.array([dz, dy, dx])
                         if np.any(np.abs(o) > reach):
                             continue                            # the search around the best stays within reach
-                        s = share(o)
+                        s = share(exact, o)
                         if s > best or (s == best and np.abs(o).sum() < np.abs(off).sum()):     # a tie: the smaller move
                             best, off = s, o
-        if best < MATCH_MIN:
-            continue
+        if share(near, off) >= MATCH_MIN:
+            found.append((z0, z1, off))
+    return found
+
+
+def slab_plain(plain, src, spacing, tol):
+    """The plain scan (on src's grid) lined up with src slab by slab (slab_shifts), and which planes then line up. A CTA
+    from the chest to the vertex: the head lies still while the jaw and neck bend between the scans (real CTA: the head
+    0.94-1.0, the whole 0.79 even after register()). Each plane takes the shift interpolated between the centres of the
+    slabs around it: a slab moved alone left a step in the bone where it met the next one. Returns (plain moved plane
+    by plane, -1024 where no slab lines up; bool per plane)."""
+    out = np.full(src.shape, -1024, plain.dtype)
+    ok = np.zeros(src.shape[0], bool)
+    found = slab_shifts(plain, src, spacing, tol)
+    if not found:
+        return out, ok
+    centres = [(z0 + z1 - 1) / 2.0 for z0, z1, _ in found]
+    planes = np.arange(src.shape[0])
+    per = np.rint(np.stack([np.interp(planes, centres, [off[k] for _, _, off in found]) for k in range(3)],
+                           axis=1)).astype(int)
+    for z0, z1, _ in found:
         ok[z0:z1] = True
-        # out[z, y, x] = plain[z + oz, y + oy, x + ox], what lies outside the plain scan stays -1024
-        dst, srcs = [slice(z0, z1)], [slice(z0 + off[0], z1 + off[0])]
-        for o, size in zip(off[1:], src.shape[1:]):
-            dst.append(slice(max(0, -o), size - max(0, o)))
-            srcs.append(slice(max(0, o), size + min(0, o)))
-        lo, hi = max(0, -(z0 + off[0])), max(0, z1 + off[0] - plain.shape[0])
-        dst[0] = slice(z0 + lo, z1 - hi)
-        srcs[0] = slice(z0 + off[0] + lo, z1 + off[0] - hi)
-        out[tuple(dst)] = plain[tuple(srcs)]
+    ny, nx = src.shape[1:]
+    for z in np.flatnonzero(ok):
+        oz, oy, ox = per[z]
+        if not 0 <= z + oz < plain.shape[0]:
+            continue                                            # what lies outside the plain scan stays -1024
+        # out[z, y, x] = plain[z + oz, y + oy, x + ox]
+        out[z, max(0, -oy):ny - max(0, oy), max(0, -ox):nx - max(0, ox)] = \
+            plain[z + oz, max(0, oy):ny + min(0, oy), max(0, ox):nx + min(0, ox)]
     return out, ok
 
 

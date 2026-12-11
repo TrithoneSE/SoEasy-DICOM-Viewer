@@ -151,6 +151,36 @@ def label_regions(mask, spacing):
     return vtk_image_to_np(conn.GetOutput(), mask.shape).copy()
 
 
+def joined_lumen(edge, enhanced, planes, spacing):
+    """The lumen against bone (edge: far brighter than the plain scan at the voxel itself) that is joined to a lumen found
+    by the plain scan's test (enhanced), however far: in a narrow bony canal no voxel passes that test, as within
+    PLAIN_TOL_MM the plain scan's blurred canal wall is above LUMEN_PLAIN_MAX_HU even at its middle (real CTA: the ICA in
+    the carotid canal 440 HU, 70 before, 131 within the tolerance), and the ICA came out as bone along the canal: cut
+    through at the skull base. Joined through the thick part of edge only (an opening of one voxel): where the two scans
+    put a bone edge one or two voxels apart, edge is a thin rim along the skull, which must not carry the lumen around it.
+    planes: bool per z plane that has the plain scan (bone_plain)."""
+    thick = box_dilate(box_erode(edge, (1, 1, 1)), (1, 1, 1)) & edge
+    thick[~planes] = False
+    out = np.zeros(edge.shape, bool)
+    idx = [np.flatnonzero(thick.any(axis=tuple(a for a in range(3) if a != ax))) for ax in range(3)]
+    if not all(len(i) for i in idx):
+        return out
+    box = tuple(slice(int(i[0]), int(i[-1]) + 1) for i in idx)
+    t = thick[box]
+    conn = vtk.vtkImageConnectivityFilter()
+    conn.SetInputData(np_to_vtk_image(t.astype(np.uint8), spacing))
+    conn.SetScalarRange(1, 1)
+    conn.SetExtractionModeToAllRegions()
+    conn.SetLabelModeToSizeRank()
+    conn.SetLabelScalarTypeToInt()         # a large scan has more pieces than an unsigned short counts
+    conn.Update()
+    lab = vtk_image_to_np(conn.GetOutput(), t.shape)
+    keep = np.bincount(lab[box_dilate(enhanced[box], (1, 1, 1)) & t], minlength=int(lab.max()) + 1) > 0
+    keep[0] = False
+    out[box] = keep[lab]
+    return out
+
+
 def _vessels_by_pieces(data, spacing, high, core, core_share=0.15, thin_mm3=20.0):
     """A 1 mm erosion cuts the thin contacts between arteries and the skull base; then a piece of bone has much of its
     volume above cortical density (real CTA: 80-99 %) and a vessel almost none (0 %). What the erosion removed goes back
@@ -890,10 +920,12 @@ class VolumeState:
         # slices blurs it into the lumen), so the test above calls it no lumen; where the plain scan at the voxel itself
         # is blood and the series far brighter, joined to a lumen, it is one (else the neck of an aneurysm on the clinoid
         # and its ICA came out as bone). Joined: a bone edge the scans moved apart is no lumen (rings on the skull)
-        p = self.bone_plain()[0]
+        p, ok = self.bone_plain()
         edge = (self.vol.data >= np.minimum(p, 32000) + int(LUMEN_EDGE_HU)) & (p < LUMEN_PLAIN_MAX_HU)
         edge &= self.vol.data < BONE_CORE_HU
-        edge &= box_dilate(enhanced, tuple(max(1, r) for r in mm_to_radii(LUMEN_EDGE_MM, self.vol.spacing)))
+        seeds = enhanced | joined_lumen(edge, enhanced, ok, self.vol.spacing)
+        edge &= box_dilate(seeds, tuple(max(1, r) for r in mm_to_radii(LUMEN_EDGE_MM, self.vol.spacing)))
+        del seeds
         self._enhanced = enhanced | edge
         del enhanced, edge
         area = before >= PLAIN_BONE_HU
@@ -1137,6 +1169,22 @@ class VolumeState:
             return 0.0
         return float(self.vol.value_range[0])
 
+    def _soft_edge_out(self, br):
+        """br without its edge against a vessel outside it, where no bone curve draws (under BONE_CURVE_FROM_HU; on a
+        newborn's skull THIN_BONE_HU): stored at no more than NOT_VESSEL_HU in the normal domain, under every vessel
+        curve. The bone area reaches past the bone (PLAIN_TOL_MM, bone_rim_mm); in the bone domain that tissue met the
+        lumen beside it at -BONE_OFFSET, and the vessel's surface there was drawn along the voxel faces instead of by
+        its HU (real CTA: an aneurysm on the clinoid in square tiles, once its bright lumen was drawn)."""
+        d = self.render_data
+        vessel = d >= VEIN_MIN_HU
+        vessel &= ~br
+        edge = box_dilate(vessel, (1, 1, 1))
+        del vessel
+        edge &= br
+        edge &= d < (THIN_BONE_HU if self.bone_source == "thin" else BONE_CURVE_FROM_HU)
+        np.minimum(d, int(NOT_VESSEL_HU), out=d, where=edge)
+        return br & ~edge
+
     def update_render_data(self):
         lo = self.empty_value()
         f = self.render_step()
@@ -1155,6 +1203,8 @@ class VolumeState:
         br = self.bone_region() if self.encode_bone else None
         if br is not None:
             br = br[:, ::f, ::f]
+            if not self.venography:
+                br = self._soft_edge_out(br)
         self.veno_built = self.venography
         if br is not None and self.bone_source == "plain" and not self.venography:
             # bone from the plain scan: what did not get brighter with contrast is no vessel either, wherever it lies (the
@@ -1348,12 +1398,16 @@ class VolumeState:
         if self._bone_plain is None:
             self._bone_plain = (None, None)
             p = self.plain_data()
-            if p is not None:
-                self._bone_plain = (p, np.ones(self.vol.shape[0], bool))
-            elif self._plain_any is not None:
+            if p is not None or self._plain_any is not None:
                 from .venography import slab_plain
                 tol = tuple(max(1, r) for r in mm_to_radii(PLAIN_TOL_MM, self.vol.spacing))
-                q, ok = slab_plain(self._plain_any, self.vol.data, self.vol.spacing, tol)
+                q, ok = slab_plain(p if p is not None else self._plain_any, self.vol.data, self.vol.spacing, tol)
+                if p is not None:
+                    # lined up as a whole within PLAIN_TOL_MM, and still slab by slab to the voxel: a shift of one or
+                    # two voxels passes that test, and a lumen against bone then lies on the plain scan's bone
+                    # (venography.slab_shifts); the planes no slab scores keep the whole scan as it lines up
+                    q[~ok] = p[~ok]
+                    ok[:] = True
                 if ok.any():
                     self._bone_plain = (q, ok)
         return self._bone_plain

@@ -275,8 +275,8 @@ def classify_phases(arterial, venous, spacing, bone_hu=500.0, native=None):
     # bone overlapped after the best shift), and then the native inner table may fall on the sinus beside it. A piece
     # that was mostly bright before contrast is no sinus (real CTA: 651 mm3 of skull base, 314 HU before contrast).
     # A weakly filled sinus (real CTA: ~209 HU arterial, ~120 venous) has no core here: washout_seeds finds it.
-    sinus = sinus_seeds(vessel, bone, sp, clear=clear)
-    lumen = box_dilate(sinus, tuple(max(1, r) for r in mm_to_radii(SINUS_THICK_MM, sp)))    # the core and all around it
+    seeds = sinus_seeds(vessel, bone, sp, clear=clear)
+    lumen = box_dilate(seeds, tuple(max(1, r) for r in mm_to_radii(SINUS_THICK_MM, sp)))    # the core and all around it
     if clear is not None:
         vessel &= clear | lumen                         # no dilation: the sinuses lie right against the inner table
     lab = label_regions(vessel, sp)                     # specks of noise take no part
@@ -292,6 +292,11 @@ def classify_phases(arterial, venous, spacing, bone_hu=500.0, native=None):
     moved_used = moved if clear is not None else None
     traced &= vessel
     late = _late_scan(A, V, native_used, moved_used, vessel, bone, traced, sp)
+    if not late:
+        kept = _sinus_by_time(seeds, A, V, native_used, moved_used, vessel, bone, sp)
+        if kept is not seeds:
+            lumen = box_dilate(kept, tuple(max(1, r) for r in mm_to_radii(SINUS_THICK_MM, sp)))
+            sinus = lumen & vessel
     top = _head_top(bone)
     if late:
         # Both series after the arterial peak (real CTAs: sinuses and neck arteries at the same HU on each series and
@@ -338,6 +343,31 @@ def classify_phases(arterial, venous, spacing, bone_hu=500.0, native=None):
     m = PhaseMasks(bone, arteries, veins, steps, shift, overlap, late)
     m.atlas = by_atlas
     return m
+
+
+def _sinus_by_time(seeds, A, V, native, moved, vessel, bone, sp):
+    """seeds (sinus_seeds) without the pieces that wash out as this patient's arteries do: (V - P) / (A - P) below the
+    neck arteries' share + WASHOUT_MARGIN, the bar washout_seeds sets for a vein. sinus_seeds goes by place and
+    thickness (a thick lumen against the inner table), and a giant aneurysm against the skull base is one: real CTA, a
+    15 mm aneurysm on the clinoid kept 0.30 of its enhancement, the neck arteries 0.25 and the sinuses 0.63-0.64, and it
+    was painted as a vein. Only when the arterial series came before the veins filled (not _late_scan): the same seeds
+    when nothing is taken out."""
+    from .segment import label_regions
+    neck = _neck_arteries(A, vessel, bone, sp)
+    if not seeds.any() or np.count_nonzero(neck) < 50:
+        return seeds
+    P = np.roll(native, moved, (0, 1, 2)) if native is not None else np.full(A.shape, UNENHANCED_HU, np.float32)
+    ratio = (V - P) / np.maximum(A - P, 20.0)
+    bar = float(np.median(ratio[neck])) + WASHOUT_MARGIN
+    lab = label_regions(seeds, sp)
+    n = int(lab.max()) + 1
+    ls, rs = lab[seeds], ratio[seeds]
+    artery = np.zeros(n, bool)
+    for k in range(1, n):
+        artery[k] = float(np.median(rs[ls == k])) < bar
+    if not artery.any():
+        return seeds
+    return seeds & ~artery[lab]
 
 
 def _late_scan(A, V, native, moved, vessel, bone, traced, sp):

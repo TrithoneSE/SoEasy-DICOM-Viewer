@@ -1,7 +1,7 @@
 """Build SoEasy DICOM Viewer for Windows.
 
     python packaging/build.py              # dist/SoEasy DICOM Viewer/  (PyInstaller one-folder build)
-    python packaging/build.py --installer  # + dist/SoEasy-DICOM-Viewer-<version>-Setup.exe (NSIS) and a portable .zip
+    python packaging/build.py --installer  # + dist/SoEasy-DICOM-Viewer-<version>-Setup-x64.exe (NSIS) and a portable .zip
 
 Every build is checked by running the built program's own --selftest twice, on the graphics driver and on software
 OpenGL, with the sample studies (2D, MPR, 3D, DSA, DTI, snapshot movie). A build with a failed check stops here.
@@ -96,7 +96,7 @@ def makensis():
 
 
 def installer(app_dir):
-    out = os.path.join(DIST, f"SoEasy-DICOM-Viewer-{__version__}-Setup.exe")
+    out = os.path.join(DIST, f"SoEasy-DICOM-Viewer-{__version__}-Setup-x64.exe")
     run([sys.executable, os.path.join(PKG, "make_installer_art.py")])
     run([makensis(),f"/DVERSION={__version__}", f"/DSRC={app_dir}", f"/DOUT={out}", f"/DROOT={ROOT}",
          os.path.join(PKG, "installer.nsi")])

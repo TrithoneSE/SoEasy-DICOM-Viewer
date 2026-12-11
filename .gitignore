@@ -18,3 +18,8 @@ data/
 pasien*/
 patient*/
 DICOM/
+
+# local tool files: Claude Code settings/previews and launch-video (brag / Hyperframes) output
+.claude/
+brag*/
+hyperframes*/

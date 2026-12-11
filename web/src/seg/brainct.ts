@@ -309,6 +309,14 @@ try {
   }
 } catch { /* storage off */ }
 
+/** Marks a run as under way (on) or over (off): a mark left at the next start means the page was closed. */
+export function markRunning(on: boolean) {
+  try {
+    if (on) localStorage.setItem(RUNNING, new Date().toISOString());
+    else localStorage.removeItem(RUNNING);
+  } catch { /* storage off */ }
+}
+
 /** A run here closed the page before (the browser ran out of memory). */
 export function crashedBefore(): boolean {
   try {
@@ -357,9 +365,7 @@ export async function runNetwork(net: "ct" | "mr", x: Float32Array, shape: [numb
   const threads = self.crossOriginIsolated ? Math.max(1, Math.min(8, Math.ceil((navigator.hardwareConcurrency || 1) / 2))) : 1;
   const base = new URL("ctbrain/", document.baseURI).href;
   const worker = new Worker(new URL("./brainct.worker.ts", import.meta.url), { type: "module" });
-  try {
-    localStorage.setItem(RUNNING, new Date().toISOString());
-  } catch { /* storage off */ }
+  markRunning(true);
   try {
     return await new Promise<{ labels: Uint8Array; netMs: number }>((resolve, reject) => {
       worker.onmessage = (e: MessageEvent<import("./brainct.worker").BrainReply>) => {
@@ -374,8 +380,6 @@ export async function runNetwork(net: "ct" | "mr", x: Float32Array, shape: [numb
     });
   } finally {
     worker.terminate();
-    try {
-      localStorage.removeItem(RUNNING);
-    } catch { /* storage off */ }
+    markRunning(false);
   }
 }

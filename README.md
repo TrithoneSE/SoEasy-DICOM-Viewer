@@ -40,6 +40,7 @@
 
 - [Highlights](#highlights)
 - [Screenshots](#screenshots)
+- [What's new in 1.0.8](#whats-new-in-108)
 - [What's new in 1.0.7](#whats-new-in-107)
 - [Download and install](#download-and-install)
 - [Web version](#web-version)
@@ -123,6 +124,44 @@ All images below come from real clinical studies shown in the viewer's anonymous
 | <img src="docs/media/3d-brain-mr.png" height="300" alt="Brain structures of an MR head in 3D: cortex and white matter see-through, ventricles, deep grey nuclei, hippocampus, cerebellum and brain stem in colour"> | <img src="docs/media/3d-brain-ct.png" height="300" alt="Brain structures of a plain head CT in 3D with large ventricles in blue"> | <img src="docs/media/3d-brain-vessels.png" height="300" alt="MR brain structures with the TOF arteries in red and the phase-contrast veins in blue"> |
 | **MR brain structures** — from a 3D T1: cortex and white matter see-through, ventricles, deep grey nuclei, hippocampus, cerebellum and brain stem. | **CT brain structures** (experimental) — the same from a plain head CT, here with enlarged ventricles. | **Brain with its vessels** — the MR structures with the TOF's arteries (red) and the phase contrast's veins (blue) of the same study. |
 
+## What's new in 1.0.8
+
+- **Updating from inside the viewer works.** In 1.0.6 and 1.0.7, *Install now* downloaded and checked the update and
+  then did nothing. **Coming from 1.0.6 or 1.0.7, install 1.0.8 by hand** from the
+  [Releases](../../releases/latest) page (`SoEasy-DICOM-Viewer-1.0.8-Setup-x64.exe`, installs over the old version,
+  settings kept); from 1.0.8 on, updates install from inside the viewer again.
+- **CTA in 3D: the ICA through the skull base and a giant aneurysm** (desktop and web). With a plain scan in the study:
+  - the plain scan is now lined up to the voxel, slab by slab: one 1-2 voxels off still looked lined up, and the ICA's
+    lumen in the carotid canal then lay on the plain scan's bone and came out as bone (the ICA cut at the skull base,
+    in pieces on both sides);
+  - the ICA's lumen in its canal, joined to the lumen that enhanced, stays vessel where the plain scan blurs the canal
+    wall into it;
+  - with an arterial and a venous series, a giant aneurysm against the skull base is no longer taken for a sinus
+    because of where it lies: what washes out like the patient's neck arteries stays an artery (it was painted blue in
+    *Arteries / Veins*);
+  - a lumen brighter than 420 HU is drawn: with the bone in its own domain, *Vessels only* keeps its colour up to
+    800 HU (as *Vessels + Bone* did). An ICA of 410-450 HU was see-through at its brightest and came out as a speckled
+    shell, cut in places;
+  - on the desktop, where a vessel runs along bone, the faint tissue of the bone area beside it no longer draws the
+    vessel's surface along the voxel faces;
+  - on the web on a phone (the bone area on a 2 × 2 grid), the voxels around a lumen are decided one by one against
+    the plain scan, as on the full grid: the cavernous ICA and the neck of an aneurysm on the clinoid were hatched in
+    steps of two voxels. At half resolution a vessel voxel keeps its place in the picture (a neck one or two voxels
+    wide along bone dropped out). *Full* on a phone now sharpens the picture only, and when 3D on *Full* closed the
+    page (an iPhone, a large CTA), the next start goes back to *Auto*.
+- **3D movies follow the scalpel**: a snapshot keeps the scalpel's cuts, and a movie shows each cut from its own
+  snapshot on (half way to it, like the colours). A movie made after crop, then scalpel showed the head already cut
+  from its first frame. Desktop snapshot files keep the cuts; clicking a snapshot still leaves the cuts as they are.
+- **3D snapshot movies on the web** (*Movie* in the 3D tools): the camera and the crop box fly through the snapshots,
+  colours and cuts change on the way, saved as MP4 (WebM where the browser has no H.264 encoder).
+- **MR brain structures on iPhone / iPad / Android** (web): the network now runs on the graphics chip (WebGPU with
+  16-bit floats, iOS 26 / Safari 26 and later): one layer at a time, as the desktop does, in about 1.1 GB instead of
+  several GB (an iPhone gives a Safari page about 2 GB in all, measured). On a T1 the labels are the computer
+  version's in 99.98 % of the brain (Dice 0.9995-1.0 per structure); 4 s instead of 36 s on a laptop's graphics.
+  The CT ones stay on computers (their network needs ~3 GB).
+- **Brain structures only** in the 3D presets (web), once a series has its brain structures: the scan itself is
+  hidden and only the structures show (it took the TOF preset to hide the rest).
+
 ## What's new in 1.0.7
 
 - **Brain structures of an MR head**: white matter, cortex, ventricles, deep grey nuclei, hippocampus + amygdala,
@@ -143,7 +182,7 @@ Download the latest version from the [**Releases**](../../releases) page:
 
 | File | What it is |
 |---|---|
-| `SoEasy-DICOM-Viewer-x.y.z-Setup.exe` | Installer (recommended): Start-menu and desktop shortcuts, *Open in SoEasy DICOM Viewer* on folders in Explorer, optional *Open with* for .dcm files, clean uninstall. |
+| `SoEasy-DICOM-Viewer-x.y.z-Setup-x64.exe` | Installer (recommended): Start-menu and desktop shortcuts, *Open in SoEasy DICOM Viewer* on folders in Explorer, optional *Open with* for .dcm files, clean uninstall. |
 | `SoEasy-DICOM-Viewer-x.y.z-portable.zip` | No installation: unzip anywhere (e.g. a USB stick) and run `SoEasy DICOM Viewer.exe`. |
 | `SHA256SUMS.txt` | Checksums to verify the downloads. |
 
@@ -151,8 +190,9 @@ The installer is not code-signed yet, so Windows SmartScreen may show *Windows p
 *More info → Run anyway*. Colour presets and settings are kept in `%APPDATA%\DicomColorViewer` and survive updates
 and uninstalling.
 
-From 1.0.6 on, the installed program checks for a newer release when it starts and offers to install it
-(*Help → Check for updates*; switch the check off there). The portable version shows the release page instead.
+The installed program checks for a newer release when it starts and offers to install it (*Help → Check for
+updates*; switch the check off there). The portable version shows the release page instead. 1.0.6 and 1.0.7 cannot
+install an update themselves: they show the release page, and 1.0.8 is installed from there by hand.
 
 ## Web version
 
@@ -191,12 +231,12 @@ from a laptop was 20–80× slower on an iPhone.
 | Tumour segmentation: seed (Ctrl+click), automatic range, anti-leak, range editor over the histogram, volume in ml, shown in 2D, MPR, collage and 3D | ✅ | ✅ (up to 4 segments in 3D; thin-pixel series on a halved grid on phones) |
 | Segmentation: *smooth noise first*, range from a tolerance / manual range / colour curve / crop box, brush, STL export | ✅ | — |
 | MR in 3D: presets of its own, TOF arteries + phase-contrast veins in one view | ✅ | ✅ |
-| Brain structures of an MR head | ✅ (~25 s) | ✅ on a computer (Mac, PC, Linux; ~45 s, 99.98 % the same labels); not on an iPhone / iPad |
+| Brain structures of an MR head | ✅ (~25 s) | ✅ on a computer (Mac, PC, Linux; ~45 s, 99.98 % the same labels); on a phone / tablet with WebGPU (iOS 26+), on its graphics chip |
 | Brain structures of a CT head (experimental) | ✅ (graphics card or processor, 20-40 s) | ✅ on a computer (Mac, PC, Linux; ~1 min, the same labels); not on an iPhone / iPad: too little memory for a page |
 | Brain structures in 3D: all at once, opacity per structure, shown in 2D and MPR | ✅ | ✅ |
 | Brain structures with the TOF / phase-contrast vessels; sinuses of a contrast 3D T1 (experimental) | ✅ | — |
 | Measurements | all 2D and 3D tools | 2D and MPR length, open polygon, angle, Cobb, ellipse ROI; 3D length; all with movable captions |
-| Snapshot movies (GIF), snapshot files | ✅ | — |
+| Snapshot movies (cuts included), snapshot files | ✅ (GIF / PNG, files) | ✅ movies as MP4; no snapshot files |
 | DTI, fusion, anonymous display, DICOM tags | ✅ | — |
 | Archives | .zip, .rar, .7z, .tar | .zip |
 
@@ -402,8 +442,8 @@ slower (the 3D view then uses half resolution for large volumes). The Start-menu
 - Crop box, scalpel (cut inside / outside a drawn area, undo), inspect (click = HU and colour), orientation cube,
   standard views, free rotate / roll / turn / pan.
 - 3D measurements: length, angle, Cobb, open polygon, arrow and text placed on the rendered surface.
-- **Snapshots and movies**: save views (camera, crop, colours), jump between them, and render a smooth fly-through as
-  an animated GIF or PNG sequence.
+- **Snapshots and movies**: save views (camera, crop, colours, scalpel cuts), jump between them, and render a smooth
+  fly-through as an animated GIF or PNG sequence; each cut appears at its own snapshot.
 
 ### Segmentation
 - Ctrl+click a lesion in 2D (or use *Seed*): the region grows from the click, and its range curve opens right there, over
