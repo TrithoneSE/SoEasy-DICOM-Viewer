@@ -45,6 +45,13 @@
             <button id="t3-crop" class="chip" title="Crop box: drag the coloured handles (Shift+C)">Crop</button>
             <button id="t3-box" class="chip" title="Hide / show the crop box — the crop stays (B)">Hide box</button>
             <button id="t3-cut" class="chip" title="Scalpel: draw around what to remove (X)">Scalpel</button>
+            <button id="t3-knife" class="chip" title="Surgical knife: each lasso takes the next layer only — scalp, bone, then what lies on the brain (K). The brain needs Brain first">Knife</button>
+            <select id="t3-knife-to" title="How deep each knife cut goes. On MR it always goes down to the brain (bone does not show)" aria-label="Knife depth" hidden>
+              <option value="next">Next layer</option>
+              <option value="skin">Skin only</option>
+              <option value="skull">Skin + bone</option>
+              <option value="brain">Down to the brain</option>
+            </select>
             <button id="t3-undo" class="chip" title="Undo the last cut (Ctrl+Z)">Undo</button>
             <button id="t3-reset" class="chip" title="Bring back everything that was cut">Reset cuts</button>
             <button id="t3-snap" class="chip" title="Keep this view as a snapshot (Insert)">+ Snapshot</button>
@@ -120,6 +127,7 @@
     </div>
   </div>
   <div id="menu" class="menu" hidden></div>
+  <div id="blocker" hidden></div>
   <div id="toast" hidden></div>
   <dialog id="about"></dialog>
   <dialog id="collage"></dialog>

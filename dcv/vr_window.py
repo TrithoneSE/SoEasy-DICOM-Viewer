@@ -278,6 +278,21 @@ class VRWindow(QMainWindow):
         km.addAction(self.undo_act)
         km.addAction(self._act("Reset all cuts", self._reset_cut, None, "Bring back everything that was cut"))
         tb.addWidget(self._tb_button("scalpel", "Scalpel", "", self.cut_act, km))
+        self.knife_act = self._act("Knife", lambda on: self._set_mode("knife", on), "K",
+                                   "Surgical knife: drag around the opening — each area takes the next layer only: "
+                                   "scalp, bone, then down to the brain (after Brain). ▾ = how deep", True, "Knife",
+                                   "scalpel")
+        kd = QMenu(self)
+        grp = QActionGroup(self)
+        for key, text in (("next", "Next layer"), ("skin", "Skin only"), ("skull", "Skin + bone"),
+                          ("brain", "Down to the brain")):
+            a = kd.addAction(text)
+            a.setCheckable(True)
+            a.setChecked(key == "next")
+            grp.addAction(a)
+            a.triggered.connect(lambda _=False, key=key: setattr(self.vr, "knife_to", key))
+        kd.setToolTip("On MR the knife always goes down to the brain (bone does not show)")
+        tb.addWidget(self._tb_button("scalpel", "Knife", "", self.knife_act, kd))
         self.inspect_act = self._act("Inspect", lambda on: self._set_mode("inspect", on), "I",
                                      "Click the 3D surface → show HU & the curve that colors it", True, "Inspect",
                                      "inspect")
@@ -315,7 +330,7 @@ class VRWindow(QMainWindow):
         tb.addWidget(spacer)
         tb.addAction(self._act("Quick guide", self._help, "F1", "Mouse, tools and shortcuts of the 3D window", False,
                                "Help", "help"))
-        self.mode_acts = {"scalpel": self.cut_act, "inspect": self.inspect_act}
+        self.mode_acts = {"scalpel": self.cut_act, "knife": self.knife_act, "inspect": self.inspect_act}
 
     def _build_color_tab(self):
         w = QWidget()
@@ -944,6 +959,8 @@ class VRWindow(QMainWindow):
             "TOOLS (one use, then the mouse rotates again)\n"
             "  Measure ▾ (L, A, C, O, Y, T): press on the surface and drag\n"
             "  Scalpel (X): draw an area, then Del = cut inside, Enter = cut outside, Esc = clear • Ctrl+Z = undo\n"
+            "  Knife (K, stays on): drag around the opening; each area takes the next layer only: scalp, bone,\n"
+            "    then down to the brain (needs Brain; on MR it goes straight to the brain) • Ctrl+Z = undo\n"
             "  Inspect (I): click the surface → HU value and the curve that colors it\n"
             "  Crop (Shift+C): drag the box faces • Box (H) = show / hide the box • Reset crop\n"
             "  Measurement captions: drag them out of the way\n"

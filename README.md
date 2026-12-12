@@ -86,7 +86,7 @@
   amygdala, accumbens + ventral DC, cerebellum and brain stem from one MR (T1, T2, FLAIR) or a plain head CT, in under a
   minute, shown all at once in 3D (each with its own opacity) and in 2D and MPR; on an MR study with them, the
   TOF's arteries and the phase contrast's veins run through them.
-- **3D tools** — crop box, scalpel, 3D measurements, snapshots and fly-through movies (animated GIF).
+- **3D tools** — crop box, scalpel, surgical knife, 3D measurements, snapshots and fly-through movies (animated GIF).
 - **DSA** for X-ray angiography runs: mask from the scanner or any frame, manual and automatic pixel shift, cine at
   the run's own frame rate.
 - **DTI** — tensor fit, FA / MD / colour-FA maps and whole-brain or ROI-based tractography.
@@ -231,6 +231,7 @@ from a laptop was 20–80× slower on an iPhone.
 | MPR (oblique, MIP / MinIP / average slab) | ✅ | ✅ |
 | Colour 3D: curve editor, presets (JSON shared), bone lock, rim filter, VR / MIP / MinIP | ✅ | ✅ |
 | 3D crop box, scalpel with undo, snapshots, PNG of the view | ✅ | ✅ |
+| Surgical knife: one layer a stroke (scalp, bone, down to the brain) | ✅ | ✅ |
 | Bone from the plain scan, newborn skull | ✅ | ✅ (the plain scan only when it lines up as it is; Windows lines up a moved scan slab by slab first) |
 | Arteries / veins (both phases or vessel atlas), CT venography | ✅ | ✅ (on a phone from one series: a phone does not read a CTA's other phase) |
 | Tumour segmentation: seed (Ctrl+click), automatic range, anti-leak, range editor over the histogram, volume in ml, shown in 2D, MPR, collage and 3D | ✅ | ✅ (up to 4 segments in 3D; thin-pixel series on a halved grid on phones) |
@@ -444,6 +445,10 @@ slower (the 3D view then uses half resolution for large volumes). The Start-menu
 - **Rim filter**: curves marked *hide partial-volume rims* colour only homogeneous tissue, using a value × gradient
   transfer function, so an enhancing tumour is not confused with the walls of contrast-filled vessels. The *Rim
   threshold* slider sets how strict it is.
+- **Surgical knife** (K): draw around the opening and each stroke takes only the next layer under it, along the
+  line of sight: scalp (down to 1 mm over the bone), then the bone with its diploe, then what lies on the brain
+  (with Brain structures) — the brain itself is never cut. Or choose how deep each stroke goes: Skin only, Skin +
+  bone, Down to the brain. On MR, where bone does not show, a stroke always goes down to the brain (needs Brain). Undo, snapshots and movies keep its cuts like the scalpel's.
 - Crop box, scalpel (cut inside / outside a drawn area, undo), inspect (click = HU and colour), orientation cube,
   standard views, free rotate / roll / turn / pan.
 - 3D measurements: length, angle, Cobb, open polygon, arrow and text placed on the rendered surface.

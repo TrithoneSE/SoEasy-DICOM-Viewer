@@ -28,10 +28,11 @@ COL_NORMAL, COL_SELECTED, COL_DRAWING = (1, 0.85, 0), (0.2, 0.9, 1.0), (1.0, 0.5
 RIM_GRAD_MAX = 320.0      # top of the 2D transfer function's gradient axis (HU); rim thresholds go up to 200
 
 
-def project_inside(lasso, renderer, shape, spacing):
+def project_inside(lasso, renderer, shape, spacing, depth=None):
     """Voxels (full resolution, bool z/y/x) whose screen projection falls inside the drawn area.
 
-    lasso: bool image (h, w), row 0 = top of the view. Fast path: per slice a coarse grid first finds the part
+    lasso: bool image (h, w), row 0 = top of the view. depth: the surgical knife's (knife_depth), only voxels in
+    front of it at their pixel. Fast path: per slice a coarse grid first finds the part
     of the slice that projects near the area, only that part is projected voxel by voxel; slices run in parallel
     threads (NumPy releases the GIL).
     """
@@ -47,9 +48,10 @@ def project_inside(lasso, renderer, shape, spacing):
     by0, by1 = h - 1 - rows[-1], h - 1 - rows[0]           # display coordinates: y up
     lut = np.zeros((h + 2, w + 2), bool)                   # 1-pixel border: out-of-view = outside
     lut[1:-1, 1:-1] = lasso[::-1]
-    cam = renderer.GetActiveCamera()
-    vm = cam.GetCompositeProjectionTransformMatrix(renderer.GetTiledAspectRatio(), -1, 1)
-    M = np.array([[vm.GetElement(i, j) for j in range(4)] for i in range(4)])
+    if depth is not None:
+        dlut = np.zeros((h + 2, w + 2), np.float32)
+        dlut[1:-1, 1:-1] = depth[::-1]
+    M = composite(renderer)
     A = M.astype(np.float32)
     sz, sy, sx = spacing
     xi = (np.arange(nx) * sx).astype(np.float32)
@@ -79,11 +81,128 @@ def project_inside(lasso, renderer, shape, spacing):
         px, py = proj(np.arange(y0, y1), np.arange(x0, x1), z)
         np.clip(px, -1, w, out=px)
         np.clip(py, -1, h, out=py)
-        inside[k, y0:y1, x0:x1] = lut[(py + 1).astype(np.int32), (px + 1).astype(np.int32)]
+        iy, ix = (py + 1).astype(np.int32), (px + 1).astype(np.int32)
+        m = lut[iy, ix]
+        if depth is not None:
+            X, Y = xi[x0:x1][None, :], yi[y0:y1][:, None]
+            m &= (A[3, 0] * X + A[3, 1] * Y + np.float32(M[3, 2] * z + M[3, 3])) < dlut[iy, ix]
+        inside[k, y0:y1, x0:x1] = m
 
     with ThreadPoolExecutor(min(16, os.cpu_count() or 4)) as ex:
         list(ex.map(work, range(nz)))
     return inside
+
+
+def composite(renderer):
+    """The camera's world → clip matrix (4 × 4, display y up)."""
+    vm = renderer.GetActiveCamera().GetCompositeProjectionTransformMatrix(renderer.GetTiledAspectRatio(), -1, 1)
+    return np.array([[vm.GetElement(i, j) for j in range(4)] for i in range(4)])
+
+
+KNIFE_STEP, KNIFE_BONE_GAP, KNIFE_SOFT, KNIFE_MARGIN = 0.5, 2.0, 30.0, 1.0   # mm, as web/src/vr/cut.ts
+
+
+def knife_depth(lasso, M, data, spacing, removed=None, brain=None, bone=300.0, air=-200.0, grid=2, to="next"):
+    """Surgical knife (web/src/vr/cut.ts knifeDepth): per pixel of the lasso (bool (h, w), row 0 = top) how deep
+    (clip w) to cut so that only the next layer goes, along the line of sight from what is visible there: scalp →
+    down to the bone (1 mm short: its surface stays smooth), bone → through it, what lies on the brain → down to the
+    brain. The brain is never cut. 0: nothing to cut. M: composite(renderer); voxel (z, y, x) at (x, y, z) · spacing.
+    removed / brain: bool-ish (z, y, x) or None; bone None on MR (nothing told apart before the brain).
+    to: "next" (the next layer), "skin" (down to the bone), "skull" (skin and bone), "brain" (down to the brain).
+    Rays every `grid` pixels, each one's depth fills its grid cell."""
+    h, w = lasso.shape
+    rows, cols = np.nonzero(lasso[::grid, ::grid])
+    depth = np.zeros((h, w), np.float32)
+    if not len(rows):
+        return depth
+    r, c = rows * grid + grid / 2, cols * grid + grid / 2
+    ndc = np.stack([c / w * 2 - 1, (h - r) / h * 2 - 1], 1)
+    Mi = np.linalg.inv(M)
+
+    def un(z):
+        q = np.c_[ndc, np.full(len(ndc), z), np.ones(len(ndc))] @ Mi.T
+        return q[:, :3] / q[:, 3:]
+    a, b = un(-1.0), un(0.0)
+    wa, wb = a @ M[3, :3] + M[3, 3], b @ M[3, :3] + M[3, 3]
+    a, b = np.where((wa <= wb)[:, None], a, b), np.where((wa <= wb)[:, None], b, a)   # from the eye on
+    d = (b - a) / np.linalg.norm(b - a, axis=1, keepdims=True)
+    sz, sy, sx = spacing
+    nz, ny, nx = data.shape
+    sp = np.array([sx, sy, sz])
+    lo, hi = -sp / 2, (np.array([nx, ny, nz]) - 0.5) * sp
+    with np.errstate(divide="ignore", invalid="ignore"):
+        u, v = (lo - a) / d, (hi - a) / d
+    t0 = np.nan_to_num(np.minimum(u, v), nan=-np.inf).max(1).clip(0)
+    t1 = np.nan_to_num(np.maximum(u, v), nan=np.inf).min(1)
+    n = len(a)
+    t = t0 + KNIFE_STEP / 2
+    # along each ray: where the tissue starts (and what it is), the first bone (its start and end) and the brain
+    start, first, b0, b1, gap, br = (np.full(n, -1.0), np.zeros(n, np.int8), np.full(n, -1.0), np.full(n, -1.0),
+                                     np.full(n, -1.0), np.full(n, -1.0))
+    want_brain = brain is not None and to == "brain"
+    act = np.flatnonzero(t < t1)
+    while len(act):
+        P = a[act] + d[act] * t[act, None]
+        ix = np.clip(np.rint(P[:, 0] / sx).astype(np.intp), 0, nx - 1)
+        iy = np.clip(np.rint(P[:, 1] / sy).astype(np.intp), 0, ny - 1)
+        iz = np.clip(np.rint(P[:, 2] / sz).astype(np.intp), 0, nz - 1)
+        val = data[iz, iy, ix]
+        k = np.where(val < air, 0, np.where(val >= bone, 2, 1) if bone is not None else 1).astype(np.int8)
+        if brain is not None:
+            k[brain[iz, iy, ix] > 0] = 3
+        if removed is not None:
+            k[removed[iz, iy, ix] > 0] = 0
+        tt, st, g, B0, B1 = t[act], start[act], gap[act], b0[act], b1[act]
+        done = np.zeros(len(act), bool)
+        ns = st < 0
+        e = ns & (k == 3)                                         # the brain shows here
+        br[act[e]] = tt[e]
+        done |= e
+        e = ns & ((k == 1) | (k == 2))
+        start[act[e]], first[act[e]] = tt[e], k[e]
+        b0[act[e & (k == 2)]] = tt[e & (k == 2)]
+        os_ = ~ns
+        e = os_ & (k == 3)
+        br[act[e]] = tt[e]
+        e2 = e & (B0 >= 0) & (B1 < 0)
+        b1[act[e2]] = np.where(g[e2] < 0, tt[e2], g[e2])
+        done |= e
+        inb = os_ & (k != 3) & (B0 >= 0) & (B1 < 0)               # through the bone, its diploe included
+        gap[act[inb & (k == 2)]] = -1
+        e = inb & (k < 2) & (g < 0)
+        gap[act[e]] = tt[e]
+        e = inb & (k < 2) & (g >= 0) & (tt - g > KNIFE_BONE_GAP)
+        b1[act[e]] = g[e]
+        if not want_brain:
+            done |= e
+        b0[act[os_ & (k == 2) & (B0 < 0)]] = tt[os_ & (k == 2) & (B0 < 0)]
+        if brain is None:                                         # soft tissue that reaches no bone: inside the skull
+            done |= os_ & (k < 2) & (B0 < 0) & (tt - st > KNIFE_SOFT)
+        t[act] += KNIFE_STEP
+        act = act[~done & (t[act] < t1[act])]
+    e = (b0 >= 0) & (b1 < 0) & (gap >= 0)
+    b1[e] = gap[e]
+    if bone is None:
+        to = "brain"                                              # MR: no bone to stop at
+    deep = lambda x: (x >= 0) & (x - start > KNIFE_MARGIN + KNIFE_STEP)   # noqa: E731  more than the film left
+    if to == "brain":
+        cut = np.where(deep(br), br - KNIFE_MARGIN, -1)
+    elif to == "skull":
+        cut = b1.copy()
+    elif to == "skin":
+        cut = np.where((first == 1) & deep(b0), b0 - KNIFE_MARGIN, -1)
+    else:                                                         # next layer
+        cut = np.where(first == 2, b1, np.where(b0 >= 0, np.where(deep(b0), b0 - KNIFE_MARGIN, b1),
+                                                np.where(deep(br), br - KNIFE_MARGIN, -1)))
+    cut[start < 0] = -1
+    hit = cut >= 0
+    P = a[hit] + d[hit] * cut[hit, None]
+    cw = (P @ M[3, :3] + M[3, 3]).astype(np.float32)
+    cell = np.zeros(lasso[::grid, ::grid].shape, np.float32)
+    cell[rows[hit], cols[hit]] = cw
+    depth[:] = np.repeat(np.repeat(cell, grid, 0), grid, 1)[:h, :w]
+    depth[~lasso] = 0
+    return depth
 
 
 def _angle3(v1, v2):
@@ -174,6 +293,7 @@ class VolumeView(QWidget):
         self._seg_actors = {}
         self._render_version = -1
         self.scalpel = None
+        self.knife_to = "next"         # how deep the knife goes: next, skin, skull, brain (knife_depth)
         self._lasso = []
         self._lasso_down = False      # left button held while drawing the scalpel area
         self._lasso_obs = []
@@ -1249,7 +1369,9 @@ class VolumeView(QWidget):
             self.iren.AddObserver("KeyPressEvent", self._lasso_key, 5.0),
             self.iren.AddObserver("ConfigureEvent", lambda *_: self._layout_bar(), 5.0),
         ]
-        self.status.emit("Scalpel: click points or drag to draw an area, then Cut inside (Del) / "
+        self.status.emit("Knife: drag around the opening — each area takes the next layer only (scalp, bone, then "
+                         "down to the brain, after Brain). Right-drag = zoom, middle = pan." if mode == "knife" else
+                         "Scalpel: click points or drag to draw an area, then Cut inside (Del) / "
                          "Cut outside (Enter) / Clear area (Esc). Right-drag = zoom, middle = pan.")
 
     # --------------------------------------------------- scalpel drawing
@@ -1331,7 +1453,7 @@ class VolumeView(QWidget):
         self._fill_pd.Modified()
         self._layout_bar()
         for _, t in self._bar:
-            t.SetVisibility(len(pts) >= 3)
+            t.SetVisibility(len(pts) >= 3 and self.scalpel != "knife")
         self.render()
 
     def _bar_hit(self, x, y):
@@ -1356,6 +1478,7 @@ class VolumeView(QWidget):
             self.scalpel_action(hit)
             return
         self._lasso_down = True
+        self._drag_from = len(self._lasso)
         self._lasso.append((x, y))
         self._redraw_lasso()
 
@@ -1371,6 +1494,9 @@ class VolumeView(QWidget):
     def _lasso_release(self, *_):
         if self._lasso_down:
             self.iren.GetCommand(self._lasso_obs[2]).SetAbortFlag(1)
+            if self.scalpel == "knife" and len(self._lasso) - self._drag_from >= 3:   # the knife cuts on release
+                self._lasso_down = False
+                self.scalpel_action("inside")
         self._lasso_down = False
 
     def _lasso_key(self, *_):
@@ -1384,16 +1510,28 @@ class VolumeView(QWidget):
         poly = list(self._lasso)
         self._clear_lasso()
         if action != "clear" and len(poly) >= 3 and self.state is not None:
+            knife = self.scalpel == "knife"
             self.status.emit("Cutting volume...")
-            inside = self._project_inside(poly)
-            self.state.apply_cut(inside if action == "inside" else ~inside)
+            inside = self._project_inside(poly, knife)
+            if knife and not inside.any():
+                st = self.state
+                to = self.knife_to if st.vol.modality == "CT" else "brain"
+                self.status.emit("Nothing to cut here: the bone shows already" if to == "skin" else
+                                 "Nothing to cut here: no bone in front any more" if to == "skull" else
+                                 "Nothing more to cut here: the brain shows" if st.brain_index is not None else
+                                 "Under the bone the knife needs the brain structures: Brain first"
+                                 if st.vol.modality == "CT" else "On MR the knife needs the brain structures: Brain first")
+                self.render()
+                return
+            self.state.apply_cut(inside if action == "inside" or knife else ~inside)
             self.cutDone.emit(self.state)
             self.render()
-            self.toolFinished.emit()      # after a cut the mouse rotates again
+            if not knife:
+                self.toolFinished.emit()      # after a cut the mouse rotates again; the knife stays, layer after layer
             return
         self.render()
 
-    def _project_inside(self, poly):
+    def _project_inside(self, poly, knife=False):
         w, h = self.rw.GetSize()
         img = QImage(w, h, QImage.Format_Grayscale8)
         img.fill(0)
@@ -1404,7 +1542,14 @@ class VolumeView(QWidget):
         p.end()
         lasso = np.frombuffer(img.constBits(), np.uint8).reshape(h, img.bytesPerLine())[:, :w] > 127
 
-        return project_inside(lasso, self.renderer, self.vol.shape, self.vol.spacing)
+        depth = None
+        if knife:
+            ct = self.vol.modality == "CT"
+            # shortcut: CT bone is fixed HU (300, air below -200), as the web knife; a CTA's scalp arteries count as bone
+            depth = knife_depth(lasso, composite(self.renderer), self.vol.data, self.vol.spacing, self.state.removed,
+                                self.state.brain_index, bone=300.0 if ct else None, air=-200.0 if ct else -np.inf,
+                                to=self.knife_to)
+        return project_inside(lasso, self.renderer, self.vol.shape, self.vol.spacing, depth)
 
     # ================================================================== util
     def render(self):

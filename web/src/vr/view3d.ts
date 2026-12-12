@@ -8,7 +8,7 @@ import { add, cross, mulMtV, rot, mulMV, scale, sub, unit, type V3 } from "../ge
 import { boneGrid, boneRegion, BONE_OFFSET, CT_FLOOR, CTA_TOP_HU, dilateMask, gridStep, lumenPlain, maskOnGrid, pack, plainGridLowOf, plainGridOf, unpack, VEIN_OFFSET, vesselMasks, type BoneRegion,
   type BoneSource, type VesselMasks } from "./bone";
 import { classifyPhases, intracranialTop, phaseOfName, pool, sinusMasks } from "./phases";
-import { cutVoxels, fillLasso } from "./cut";
+import { cutVoxels, fillLasso, knifeDepth, type KnifeScene, type KnifeTo } from "./cut";
 import { pickSurface } from "./pick";
 import { fmtLen } from "../view/measure";
 import { contentBox, VolumeRenderer, type Box, type SegmentMask } from "./renderer";
@@ -335,8 +335,9 @@ export class VRView {
   private iscale = 0.5;
   private lastDraw = 0;
   /** "rotate" = one finger turns; "pan" = one finger moves the model; "scalpel" = the next stroke draws a lasso and
-   *  cuts; "measure" = the next stroke draws a length between two points of the surface. */
-  tool: "rotate" | "pan" | "scalpel" | "measure" = "rotate";
+   *  cuts; "knife" = each stroke takes the next layer only (scalp, bone, what lies on the brain) and the tool stays;
+   *  "measure" = the next stroke draws a length between two points of the surface. */
+  tool: "rotate" | "pan" | "scalpel" | "knife" | "measure" = "rotate";
   /** Lengths between surface points, in mm of the volume: real 3D, so they follow every turn. */
   measures: Measure3D[] = [];
   selectedMeasure: Measure3D | null = null;
@@ -349,12 +350,16 @@ export class VRView {
   private brainKey = "";
   /** Brain structures solid enough to measure on (shown, opacity at least 0.5). */
   private brainSolid: Grown[] = [];
+  /** All brain structures (what the knife stops at). */
+  private brainAll: Grown[] = [];
   /** Auto / Full / Half, and whether Auto must stay at half because memory ran out earlier. */
   resChoice: Resolution = "auto";
   ranOut = false;
   /** The browser took the graphics memory away: this view is finished. */
   onLost: () => void = () => undefined;
   cutOutside = false;
+  /** How deep the knife goes. */
+  knifeTo: KnifeTo = "next";
   snapshots: Snapshot[] = [];
   private movieShown: Snapshot | null = null;      // the snapshot whose colours and cuts a movie shows
   private lasso: [number, number][] | null = null;
@@ -992,6 +997,7 @@ export class VRView {
     if (!this.vol) return;
     if (key !== this.brainKey) {
       this.brainKey = key;
+      this.brainAll = list.map((b) => b.grown);
       const [sz, sy, sx] = this.vol.spacing;
       this.renderer.setBrain(list.length ? brainLayers(list, [sz, sy, sx]) : null);
     }
@@ -1043,9 +1049,18 @@ export class VRView {
     if (!this.removed) this.removed = new Uint32Array(words);
     const keep = this.removed.slice();
     const t0 = performance.now();
-    const res = cutVoxels(this.removed, this.renderer.dims, this.renderer.spacing, this.cam.vp(W / H), L, this.cutOutside,
-      this.renderer.origin);
-    if (!res.count) return 0;
+    const vp = this.cam.vp(W / H), knife = this.tool === "knife";
+    const S = knife ? this.knifeScene() : null;
+    const res = cutVoxels(this.removed, this.renderer.dims, this.renderer.spacing, vp, L, knife ? false : this.cutOutside,
+      this.renderer.origin, S ? knifeDepth(L, vp, inv4(vp), S, this.knifeTo) : null);
+    if (!res.count) {
+      const to = this.ct ? this.knifeTo : "brain";
+      if (S) this.onStatus(to === "skin" ? "Nothing to cut here: the bone shows already"
+        : to === "skull" ? "Nothing to cut here: no bone in front any more"
+        : S.brain ? "Nothing more to cut here: the brain shows"
+        : this.ct ? "Under the bone the knife needs the brain structures: tap Brain first" : "On MR the knife needs the brain structures: tap Brain first");
+      return 0;
+    }
     for (let i = 0; i < keep.length; i++) keep[i] ^= this.removed[i];          // the bits this cut set
     this.undoStack.push(deflate(keep));
     while (this.undoStack.length > 10) this.undoStack.shift();
@@ -1054,6 +1069,30 @@ export class VRView {
     this.requestRender();
     this.onChange();
     return res.count;
+  }
+
+  /** What the knife looks through: the scan, the cuts so far and all brain structures in one mask. */
+  private knifeScene(): KnifeScene {
+    const v = this.vol!, [sz, sy, sx] = v.spacing;
+    let brain: KnifeScene["brain"] = null;
+    if (this.brainAll.length) {
+      const lo = [0, 1, 2].map((a) => Math.min(...this.brainAll.map((g) => g.off[a])));
+      const hi = [0, 1, 2].map((a) => Math.max(...this.brainAll.map((g) => g.off[a] + g.dims[a])));
+      const [D, H, W] = [0, 1, 2].map((a) => hi[a] - lo[a]), mask = new Uint8Array(D * H * W);
+      for (const g of this.brainAll) {
+        const [d, h, w] = g.dims;
+        for (let z = 0; z < d; z++) for (let y = 0; y < h; y++) {
+          const src = (z * h + y) * w, dst = ((g.off[0] + z - lo[0]) * H + g.off[1] + y - lo[1]) * W + g.off[2] - lo[2];
+          for (let x = 0; x < w; x++) if (g.sub[src + x]) mask[dst + x] = 1;
+        }
+      }
+      brain = { mask, off: lo as [number, number, number], dims: [D, H, W] };
+    }
+    // shortcut: CT bone is fixed HU (300, air below -200); a CTA's scalp arteries count as bone, a bone map if it matters
+    return {
+      data: v.data, size: [v.cols, v.rows, v.n], spacing: [sx, sy, sz], removed: this.removed, dims: this.renderer.dims,
+      tspacing: this.renderer.spacing, origin: this.renderer.origin, bone: this.ct ? 300 : null, air: this.ct ? -200 : -Infinity, brain,
+    };
   }
 
   get canUndo(): boolean {
@@ -1306,7 +1345,7 @@ export class VRView {
         this.onChange();
         return;
       }
-      if (this.tool !== "scalpel") {
+      if (this.tool !== "scalpel" && this.tool !== "knife") {
         const h = this.hitMeasure(x, y, e.pointerType !== "mouse");
         if (h) {
           this.selectedMeasure = h.m;
@@ -1316,7 +1355,7 @@ export class VRView {
           return;
         }
       }
-      if (this.tool === "scalpel") {
+      if (this.tool === "scalpel" || this.tool === "knife") {
         this.lasso = [[x, y]];
         return;
       }
@@ -1414,7 +1453,7 @@ export class VRView {
         this.onStatus("Cutting…");
         setTimeout(() => {
           this.cut(lasso);
-          this.tool = "rotate";                            // one cut, then back to turning (like the desktop)
+          if (this.tool === "scalpel") this.tool = "rotate";   // one cut, then back to turning (like the desktop); the knife stays, layer after layer
           this.drawOverlay();
           this.onToolDone();
           this.onChange();
@@ -1622,6 +1661,7 @@ export class VRView {
     this.renderer.releaseSegments();
     this.brainKey = "";
     this.brainSolid = [];
+    this.brainAll = [];
     this.renderer.vessels = null;
     this.renderer.veno = null;
     this.vessels = null;

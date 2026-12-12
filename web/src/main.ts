@@ -404,8 +404,14 @@ function fmtNum(v: number) {
 
 // ================================================================== menus
 type MenuItem = [string, () => void, string?] | null;
+let menuAnchor: HTMLElement | null = null;
 function showMenu(anchor: HTMLElement, items: MenuItem[]) {
   const m = $("menu");
+  if (!m.hidden && menuAnchor === anchor) {                // a second tap on its button closes it
+    hideMenu();
+    return;
+  }
+  menuAnchor = anchor;
   m.innerHTML = "";
   for (const it of items) {
     if (!it) {
@@ -431,7 +437,8 @@ function hideMenu() {
   $("menu").hidden = true;
 }
 document.addEventListener("pointerdown", (e) => {
-  if (!$("menu").hidden && !$("menu").contains(e.target as Node) && !(e.target as HTMLElement).closest?.(".tool")) hideMenu();
+  const t = e.target as Node;
+  if (!$("menu").hidden && !$("menu").contains(t) && !menuAnchor?.contains(t) && !(t as HTMLElement).closest?.(".tool")) hideMenu();
 });
 
 // ================================================================== side bar / series list
@@ -517,13 +524,15 @@ let progressTimer = 0;
 const progress: Progress = (done, total, text) => {
   const p = $("progress");
   p.hidden = false;
+  $("blocker").hidden = false;                             // nothing behind it takes a tap until it is done
+  hideMenu();
   (p.querySelector(".bar > div") as HTMLElement).style.width = total ? `${(100 * done) / total}%` : "100%";
   p.querySelector(".bar")!.classList.toggle("busy", !total);
   p.querySelector("span")!.textContent = total ? `${text} ${done}/${total}` : text;
   clearTimeout(progressTimer);
 };
 function hideProgress() {
-  progressTimer = window.setTimeout(() => ($("progress").hidden = true), 150);
+  progressTimer = window.setTimeout(() => ($("progress").hidden = $("blocker").hidden = true), 150);
 }
 
 async function openFiles(files: File[]) {
@@ -1223,6 +1232,9 @@ function syncPanel() {
   $<HTMLButtonElement>("t3-box").disabled = !v.crop.on;
   $("t3-box").textContent = v.crop.on && !v.cropEdit ? "Show box" : "Hide box";
   $("t3-cut").classList.toggle("on", v.tool === "scalpel");
+  $("t3-knife").classList.toggle("on", v.tool === "knife");
+  $("t3-knife-to").hidden = v.tool !== "knife";
+  $<HTMLSelectElement>("t3-knife-to").value = v.knifeTo;
   $<HTMLButtonElement>("t3-undo").disabled = !v.canUndo;
   $<HTMLButtonElement>("t3-reset").disabled = !v.hasCuts;
   renderSnaps();
@@ -1397,6 +1409,14 @@ $("t3-cut").addEventListener("click", () => {
   const v = vr();
   v.setTool(v.tool === "scalpel" ? "rotate" : "scalpel");
   if (v.tool === "scalpel") toast(`Draw around what to ${v.cutOutside ? "keep" : "remove"} — through the whole depth`);
+});
+$("t3-knife").addEventListener("click", () => {
+  const v = vr();
+  v.setTool(v.tool === "knife" ? "rotate" : "knife");
+  if (v.tool === "knife") toast("Draw around the opening — each lasso takes the next layer: scalp, bone, then down to the brain");
+});
+$<HTMLSelectElement>("t3-knife-to").addEventListener("change", (e) => {
+  vr().knifeTo = (e.target as HTMLSelectElement).value as VRView["knifeTo"];
 });
 $("t3-undo").addEventListener("click", () => busy("Undo…", () => vr().undoCut()));
 $("t3-reset").addEventListener("click", () => busy("Restoring…", () => vr().resetCuts()));
@@ -1586,7 +1606,7 @@ function toast(text: string, ms = 3500) {
 
 // ================================================================== keyboard
 window.addEventListener("keydown", (e) => {
-  if ((e.target as HTMLElement).closest?.("input, textarea, dialog[open]")) return;
+  if ((e.target as HTMLElement).closest?.("input, textarea, dialog[open]") || !$("blocker").hidden) return;
   const k = e.key;
   if (mode === "3d") {                                 // keys of the desktop 3D window
     const v = view3d;
@@ -1595,6 +1615,7 @@ window.addEventListener("keydown", (e) => {
     if (low === "c" && e.shiftKey) v.setCrop(!v.crop.on);
     else if (low === "b" && !e.ctrlKey && !e.metaKey && v.crop.on) v.setCropBox(!v.cropEdit);
     else if (low === "x" && !e.ctrlKey && !e.metaKey) v.setTool(v.tool === "scalpel" ? "rotate" : "scalpel");
+    else if (low === "k" && !e.ctrlKey && !e.metaKey) v.setTool(v.tool === "knife" ? "rotate" : "knife");
     else if (low === "p" && !e.ctrlKey && !e.metaKey) v.setTool(v.tool === "pan" ? "rotate" : "pan");
     else if (low === "l" && !e.ctrlKey && !e.metaKey) v.setTool(v.tool === "measure" ? "rotate" : "measure");
     else if ((k === "Delete" || k === "Backspace") && v.measures.length) v.deleteMeasure();

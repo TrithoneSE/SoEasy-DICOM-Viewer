@@ -191,6 +191,9 @@ button { font: inherit; color: inherit; }
   text-align: center;
 }
 #progress[hidden] { display: none; }
+/* while something loads: the page behind takes no taps (a 3D tap during Brain looked like a device too weak) */
+#blocker { position: fixed; inset: 0; z-index: 40; cursor: progress; }
+#blocker[hidden] { display: none; }
 #progress .bar { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; margin-bottom: 8px; }
 #progress .bar > div { height: 100%; background: var(--accent); width: 0; transition: width .1s; }
 #progress .bar.busy > div { width: 40% !important; animation: slide 1s linear infinite; }
