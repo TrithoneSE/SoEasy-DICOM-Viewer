@@ -83,14 +83,14 @@ try:
           f"the grid's labels back on the series ({dt:.1f} s; half-voxel offsets round at the edge)")
 
     # ------------------------------------------------------------------ clean-up, quality
-    p = np.zeros((32, 32, 32, 33), np.float32)
-    p[..., 0] = 1
-    p[4:14, 4:14, 4:14] = 0
-    p[4:14, 4:14, 4:14, 1] = 1                                   # left white matter: a big piece...
-    p[22:25, 22:25, 22:25] = 0
-    p[22:25, 22:25, 22:25, 1] = 1                                # ... and a small one apart
+    p = np.zeros((33, 32, 32, 32), np.float32)
+    p[0] = 1
+    p[:, 4:14, 4:14, 4:14] = 0
+    p[1, 4:14, 4:14, 4:14] = 1                                   # left white matter: a big piece...
+    p[:, 22:25, 22:25, 22:25] = 0
+    p[1, 22:25, 22:25, 22:25] = 1                                # ... and a small one apart
     q = brain_ct.postprocess(p.copy())
-    lab2 = brain_ct.CH_TO_CLASS[q.argmax(-1)]
+    lab2 = brain_ct.CH_TO_CLASS[q.argmax(0)]
     check((lab2[4:14, 4:14, 4:14] == 1).all() and not lab2[22:25, 22:25, 22:25].any(),
           "only the largest piece of the brain is kept")
     good = np.zeros((100, 100, 100), np.uint8)
@@ -118,7 +118,7 @@ try:
     brain_ct._session_for, brain_ct.has_gpu = Fake, lambda: True
     out = brain_ct.run(np.zeros((32, 32, 32), np.float32))
     brain_ct._session_for, brain_ct.has_gpu = real_session, real_gpu
-    check(used == [True, False] and out.shape == (32, 32, 32, 33), "the graphics card fails: the processor runs it")
+    check(used == [True, False] and out.shape == (33, 32, 32, 32), "the graphics card fails: the processor runs it")
 
     real_model = brain_ct.MODEL
     brain_ct.MODEL = "missing.onnx"
@@ -174,6 +174,15 @@ try:
     app.processEvents()
     check(not told and [e[0] for e in mw._combine_entries(st)] == [
         "◉ Brain structures (experimental): white matter, cortex, ventricles..."], "again: no warning, no wait")
+    from dcv.tf_model import builtin_presets
+    st2 = VolumeState(vol)
+    st2.tf = next(p for p in builtin_presets() if p.name == "CT Angio - Vessels only").copy()
+    brain_ct.available, brain_ct.segment = (lambda: (True, "")), (lambda v, progress=None: fake)
+    mw.open_brain(st2)
+    app.processEvents()
+    brain_ct.segment, brain_ct.available = real_seg, real_avail
+    check(len(st2.segments) == 3 and not mw.vr_windows[id(st2)].hide_vol_chk.isChecked(),
+          "a vessels-only preset stays on with the structures")
     vw.vr.snapshot(os.path.join(out_dir, "brain_ct_synthetic.png"), scale=1)
     vw.close()
     mw.close()

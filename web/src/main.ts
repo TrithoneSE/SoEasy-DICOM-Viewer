@@ -1731,6 +1731,11 @@ void loadVesselAtlas();
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then((reg) => {
     const hadController = !!navigator.serviceWorker.controller;
+    // the first visit: once sw.js answers, a reload gets its isolation headers — the processor's brain network then
+    // runs on several threads instead of one (only with no study open: nothing is lost)
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController && !self.crossOriginIsolated && !state.series.length) location.reload();
+    });
     reg.addEventListener("updatefound", () => {
       const sw = reg.installing;
       sw?.addEventListener("statechange", async () => {

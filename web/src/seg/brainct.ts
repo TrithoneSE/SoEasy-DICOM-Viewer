@@ -357,7 +357,7 @@ export async function segmentCt(vol: Volume, say: (text: string, f?: number) => 
   say("Putting it on the network's 1 mm grid…");
   await new Promise((r) => setTimeout(r, 0));
   const x = networkInput(vol, grid);
-  const { labels: lab, netMs } = isComputer() ? await runNetwork("ct", x, grid.shape, tiles, say) : await onGpu(x, grid.shape, say);
+  const { labels: lab, netMs } = await network(x, grid.shape, tiles, say);
   say("Putting the labels back on the series…");
   await new Promise((r) => setTimeout(r, 0));
   const labels = toSeries(lab, grid, vol);
@@ -365,7 +365,23 @@ export async function segmentCt(vol: Volume, say: (text: string, f?: number) => 
   return { labels, list, warn: quality(labels, vol.spacing), netMs, totalMs: performance.now() - t0 };
 }
 
-/** The CT networks on the graphics chip (brainct.gpu.ts), for phones and tablets: ~0.9 GB instead of ~3 GB. */
+/** The graphics chip first (computers too: 14 s instead of ~1 min on a laptop, labels 99.77 % the same), the processor
+ *  when a computer's chip cannot (no WebGPU, an error) or the box needs two pieces. */
+async function network(x: Float32Array, shape: [number, number, number], tiles: { axis: number; size: number } | null,
+  say: (text: string, f?: number) => void): Promise<{ labels: Uint8Array; netMs: number }> {
+  if (!isComputer()) return onGpu(x, shape, say);
+  if (!tiles && "gpu" in navigator) {
+    try {
+      return await onGpu(x, shape, say);
+    } catch (e) {
+      console.warn(e);
+      say("The graphics chip could not run it: on the processor instead…");
+    }
+  }
+  return runNetwork("ct", x, shape, tiles, say);
+}
+
+/** The CT networks on the graphics chip (brainct.gpu.ts): ~0.9 GB instead of ~3 GB. */
 async function onGpu(x: Float32Array, shape: [number, number, number], say: (text: string, f?: number) => void): Promise<{ labels: Uint8Array; netMs: number }> {
   say("Downloading the network (58 MB, once)…", 0);
   const url = new URL("ctbrain/model.onnx", document.baseURI);
@@ -397,20 +413,44 @@ export async function runNetwork(net: "ct" | "mr", x: Float32Array, shape: [numb
   const threads = self.crossOriginIsolated ? Math.max(1, Math.min(8, Math.ceil((navigator.hardwareConcurrency || 1) / 2))) : 1;
   const base = new URL("ctbrain/", document.baseURI).href;
   const worker = new Worker(new URL("./brainct.worker.ts", import.meta.url), { type: "module" });
+  // the runtime tells nothing while the network runs: a percentage from the time it took here before (per million
+  // voxels, this many threads), else from a 4-core laptop's; it waits at 95 % for a slower run
+  const key = `soeasy-brain-ms-${net}-${threads}`, mvox = (shape[0] * shape[1] * shape[2] * (tiles ? (2 * tiles.size) / shape[tiles.axis] : 1)) / 1e6;
+  let rate = (net === "ct" ? 11600 : 300) * (4 / Math.min(4, threads));
+  try {
+    rate = Number(localStorage.getItem(key)) || rate;
+  } catch { /* storage off */ }
+  let started = 0, text = "", timer = 0;
   markRunning(true);
   try {
     return await new Promise<{ labels: Uint8Array; netMs: number }>((resolve, reject) => {
       worker.onmessage = (e: MessageEvent<import("./brainct.worker").BrainReply>) => {
         const m = e.data;
-        if (m.type === "progress") say(m.text, m.f);
-        else if (m.type === "done") resolve(m);
-        else reject(new Error(`The network could not run: ${m.message}`));
+        if (m.type === "progress" && m.text.startsWith("Running the network")) {
+          text = m.text;
+          if (!started) {
+            started = performance.now();
+            const tick = () => say(text, Math.min(0.95, (performance.now() - started) / (rate * mvox)));
+            tick();
+            timer = window.setInterval(tick, 500);
+          }
+        } else if (m.type === "progress") {
+          clearInterval(timer);
+          say(m.text, m.f);
+        } else if (m.type === "done") {
+          clearInterval(timer);
+          try {
+            localStorage.setItem(key, String(m.netMs / mvox));
+          } catch { /* storage off */ }
+          resolve(m);
+        } else reject(new Error(`The network could not run: ${m.message}`));
       };
       worker.onerror = (e) => reject(new Error(`The network could not run: ${e.message || "the worker stopped"}`));
       const req: import("./brainct.worker").BrainRequest = { net, x, shape, base, threads, tiles };
       worker.postMessage(req, [x.buffer]);
     });
   } finally {
+    clearInterval(timer);
     worker.terminate();
     markRunning(false);
   }

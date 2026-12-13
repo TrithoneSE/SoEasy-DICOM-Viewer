@@ -148,34 +148,38 @@ def has_gpu():
 
 
 def run(x, say=lambda _t: None):
-    """Posteriors [X, Y, Z, 33] of the image x [X, Y, Z] (0..1): on the graphics card, else (none, or it fails, e.g.
+    """Posteriors [33, X, Y, Z] (the network's order: each channel in one piece) of the image x [X, Y, Z] (0..1): on the graphics card, else (none, or it fails, e.g.
     out of memory) on the processor."""
     feed = {"image": x[None, None]}
     if has_gpu():
         try:
             say("Running the networks on the graphics card...")
-            return _session_for(True).run(["post"], feed)[0][0].transpose(1, 2, 3, 0)
+            return _session_for(True).run(["post"], feed)[0][0]
         except Exception:  # noqa: BLE001 - DirectML errors are RuntimeExceptions of onnxruntime
             _session.pop(True, None)
     say("Running the networks on the processor (about half a minute)...")
-    return _session_for(False).run(["post"], feed)[0][0].transpose(1, 2, 3, 0)
+    return _session_for(False).run(["post"], feed)[0][0]
 
 
 def _largest(mask):
+    """Its largest connected piece, labelled only over its bounding box (most structures are small)."""
     from .segment import label_regions
-    return label_regions(mask, (1.0, 1.0, 1.0)) == 1 if mask.any() else mask
+    if not mask.any():
+        return mask
+    box = tuple(slice(i[0], i[-1] + 1) for i in (np.flatnonzero(mask.any(tuple(b for b in range(3) if b != a)))
+                                                  for a in range(3)))
+    out = np.zeros_like(mask)
+    out[box] = label_regions(np.ascontiguousarray(mask[box]), (1.0, 1.0, 1.0)) == 1
+    return out
 
 
 def postprocess(p):
-    """mri_synthseg's: posteriors only in the largest piece of the brain, then of each topological class."""
-    p = np.ascontiguousarray(p)
-    p[..., 1:] *= _largest(p[..., 1:].sum(-1) > 0.25)[..., None]
-    m = p > 0.25
+    """mri_synthseg's: posteriors [33, X, Y, Z] only in the largest piece of the brain, then of each topological
+    class (in place)."""
+    p[1:] *= _largest(p[1:].sum(0) > 0.25)
     for tc in np.unique(TOPOLOGY)[1:]:
         idx = np.where(TOPOLOGY == tc)[0]
-        keep = _largest(m[..., idx].any(-1))
-        for i in idx:
-            p[..., i] *= keep
+        p[idx] *= _largest((p[idx] > 0.25).any(0))
     return p
 
 
@@ -218,7 +222,7 @@ def segment(vol, progress=None):
     p = run(x, say)
     del x
     say("Keeping the connected structures...")
-    lab = CH_TO_CLASS[postprocess(p).argmax(-1)]
+    lab = CH_TO_CLASS[postprocess(p).argmax(0)]
     del p
     say("Putting the labels back on the series...")
     return to_series(lab, origin, shape, vol)

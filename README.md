@@ -238,7 +238,7 @@ from a laptop was 20–80× slower on an iPhone.
 | Segmentation: *smooth noise first*, range from a tolerance / manual range / colour curve / crop box, brush, STL export | ✅ | — |
 | MR in 3D: presets of its own, TOF arteries + phase-contrast veins in one view | ✅ | ✅ |
 | Brain structures of an MR head | ✅ (~25 s) | ✅ on a computer (Mac, PC, Linux; ~45 s, 99.98 % the same labels); on a phone / tablet with WebGPU (iOS 26+), on its graphics chip |
-| Brain structures of a CT head (experimental) | ✅ (graphics card or processor, 20-40 s) | ✅ on a computer (Mac, PC, Linux; ~1 min, the same labels); on a phone / tablet with WebGPU (iOS 26+), on its graphics chip |
+| Brain structures of a CT head (experimental) | ✅ (graphics card or processor, 20-40 s) | ✅ on its graphics chip with WebGPU (a laptop ~20 s, an iPhone ~25 s, 99.77 % the same labels); a computer without WebGPU on the processor (~1 min), with a percentage either way |
 | Brain structures in 3D: all at once, opacity per structure, shown in 2D and MPR | ✅ | ✅ |
 | Brain structures with the TOF / phase-contrast vessels; sinuses of a contrast 3D T1 (experimental) | ✅ | — |
 | Measurements | all 2D and 3D tools | 2D and MPR length, open polygon, angle, Cobb, ellipse ROI; 3D length; all with movable captions |

@@ -1382,7 +1382,9 @@ class MainWindow(QMainWindow):
         self._all_slices(lambda v: v.invalidate(), st)
         w._refresh_seg_list()
         w.vr.sync_segments()
-        if made and not fused:
+        # a preset of vessels only stays on: they show with the brain and a tumour (the head would cover them)
+        vessels = bool(st.tf.curves) and all(c.layer == "vein" or tf_model._vessel_curve(c) for c in st.tf.curves)
+        if made and not fused and not vessels:
             w.hide_vol_chk.setChecked(True)
             w.vr.renderer.ResetCamera()         # on the brain (the head is hidden)
             w.vr.render()
@@ -1391,7 +1393,8 @@ class MainWindow(QMainWindow):
         w.activateWindow()
         w.statusBar().showMessage(
             ("Brain structures with the arteries and veins (the volume); the ones outside the vessels' box are cut. "
-             if fused else "'Hide volume' shows the head again. ")
+             if fused else "With the vessels (the volume). " if vessels else
+             "'Hide volume' shows the head again; with 'CT Angio - Vessels only' (or MR vessels) the vessels too. ")
             + ("Experimental on CT (SynthSeg-robust, trained on adult brains): less reliable in children, on noisy "
                "scans and " if ct else "From a network trained on healthy brains: less reliable ")
             + "around a tumour, oedema or a resection cavity. Grow the tumour from a seed (Segment tab): it takes its "
