@@ -40,6 +40,7 @@
 
 - [Highlights](#highlights)
 - [Screenshots](#screenshots)
+- [What's new in 1.0.9](#whats-new-in-109)
 - [What's new in 1.0.8](#whats-new-in-108)
 - [What's new in 1.0.7](#whats-new-in-107)
 - [Download and install](#download-and-install)
@@ -123,6 +124,27 @@ All images below come from real clinical studies shown in the viewer's anonymous
 |---|---|---|
 | <img src="docs/media/3d-brain-mr.png" height="300" alt="Brain structures of an MR head in 3D: cortex and white matter see-through, ventricles, deep grey nuclei, hippocampus, cerebellum and brain stem in colour"> | <img src="docs/media/3d-brain-ct.png" height="300" alt="Brain structures of a plain head CT in 3D with large ventricles in blue"> | <img src="docs/media/3d-brain-vessels.png" height="300" alt="MR brain structures with the TOF arteries in red and the phase-contrast veins in blue"> |
 | **MR brain structures** — from a 3D T1: cortex and white matter see-through, ventricles, deep grey nuclei, hippocampus, cerebellum and brain stem. | **CT brain structures** (experimental) — the same from a plain head CT, here with enlarged ventricles. | **Brain with its vessels** — the MR structures with the TOF's arteries (red) and the phase contrast's veins (blue) of the same study. |
+
+## What's new in 1.0.9
+
+- **Surgical knife** in 3D (desktop and web, *Knife*, K): draw around the opening and each stroke takes only the next
+  layer under it, along the line of sight: the scalp down to the bone, then the bone flap (a craniotomy), then what
+  lies on the brain, down to its surface. The brain itself is never cut. *Depth* (▾ next to Knife on the desktop, the
+  menu beside it on the web) takes more in one stroke: *Skin only*, *Skin + bone* or *Down to the brain*. On CT the
+  last layer needs *Brain* first; on MR (bone does not show) each stroke goes down to the brain. Undo, snapshots and
+  movies keep the knife's cuts like the scalpel's.
+- **Vessels with the brain structures and a tumour** (desktop): *Brain* hid the volume so the head would not cover
+  the brain, and the vessels went with it. With a vessels-only preset the volume now stays, and choosing a preset
+  after *Brain* shows the volume again.
+- **CT brain structures on a computer** (web): on the graphics chip as on phones, about 20 s instead of a minute or
+  more, with a percentage. Without WebGPU it runs on the processor with all its threads (on a first visit the page
+  reloads once to get them) and shows a percentage too. The model download shows its progress.
+- **CT brain structures are a little faster on the desktop**: the clean-up after the network takes 1.5 s instead of
+  2.8 s and about 650 MB less memory, with the same labels.
+- **Phones** (web): the tool rows show ‹ › where more tools are hidden (it was not obvious that they scroll sideways).
+  A second tap on a menu's button closes it; while something loads, the screen behind the loading box can no longer
+  be tapped (tapping 3D during *Brain* stopped it).
+- The knife has its own icon on the desktop.
 
 ## What's new in 1.0.8
 
