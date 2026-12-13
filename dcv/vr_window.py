@@ -1049,6 +1049,7 @@ class VRWindow(QMainWindow):
             self._load_preset_list()          # the preset in use stays shown; the combined view opens in its own window
             val()
             return
+        self.hide_vol_chk.setChecked(False)   # a preset is chosen to be seen (Brain hides the volume: the vessels too)
         st = self.state
         if kind == "builtin" and getattr(val, "mr_units", False):
             self._busy = BusyDialog(self, "MR preset")

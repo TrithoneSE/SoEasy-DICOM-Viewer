@@ -174,6 +174,10 @@ try:
     app.processEvents()
     check(not told and [e[0] for e in mw._combine_entries(st)] == [
         "◉ Brain structures (experimental): white matter, cortex, ventricles..."], "again: no warning, no wait")
+    i = next(i for i in range(vw.preset_combo.count())
+             if (vw.preset_combo.itemData(i) or ("",))[0] == "builtin")
+    vw._on_preset_selected(i)
+    check(not vw.hide_vol_chk.isChecked(), "a preset chosen after Brain shows the volume again")
     from dcv.tf_model import builtin_presets
     st2 = VolumeState(vol)
     st2.tf = next(p for p in builtin_presets() if p.name == "CT Angio - Vessels only").copy()
