@@ -87,6 +87,9 @@ SVG = {
     "zoom_out": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M20 20l-4.8-4.8M7.5 10.5h6"/>',
     "crop": '<path d="M6 2.5V16a2 2 0 0 0 2 2h13.5"/><path d="M18 21.5V8a2 2 0 0 0-2-2H2.5"/>',
     "scalpel": '<path d="M3 21l8.5-8.5"/><path d="M11.5 12.5L19.5 4.5c1.4 1.4 1.2 3.3-.6 5.1l-3.9 3.9z"/>',
+    # surgical knife: a blade into layers, the top one opened
+    "knife": '<path d="M2.5 16h6.5M15 16h6.5M2.5 20.5h19"/><path d="M15.5 8.5L21 3"/>'
+             '<path d="M11 14L15.5 8.5l2 1.8c-1.6 2.4-3.9 3.7-6.5 3.7z"/>',
     "inspect": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M20 20l-4.8-4.8M10.5 9.8v3.7"/>' + _DOT.format(10.5, 7.4),
     "undo": '<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
     "camera": '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',

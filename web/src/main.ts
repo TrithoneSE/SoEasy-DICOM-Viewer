@@ -302,6 +302,33 @@ button("trash", "Delete", "Delete the selected measurement (all on this image wh
 sep();
 button("info", "About", "About, privacy, memory, shortcuts", () => showAbout());
 
+// a row wider than the screen (phones) shows ‹ › on the side where tools are hidden: a swipe is not obvious
+function scrollHints(row: HTMLElement) {
+  const wrap = document.createElement("div");
+  wrap.className = "scroll-wrap";
+  row.before(wrap);
+  wrap.append(row);
+  const arrow = (dir: number) => {
+    const b = document.createElement("button");
+    b.className = `scroll-arrow ${dir < 0 ? "left" : "right"}`;
+    b.textContent = dir < 0 ? "‹" : "›";
+    b.setAttribute("aria-label", dir < 0 ? "More tools to the left" : "More tools to the right");
+    b.addEventListener("click", () => row.scrollBy({ left: dir * row.clientWidth * 0.7, behavior: "smooth" }));
+    wrap.append(b);
+    return b;
+  };
+  const l = arrow(-1), r = arrow(1);
+  const update = () => {
+    l.hidden = row.scrollLeft < 2;
+    r.hidden = row.scrollLeft + row.clientWidth > row.scrollWidth - 2;
+  };
+  row.addEventListener("scroll", update, { passive: true });
+  new ResizeObserver(update).observe(row);   // also when the 3D panel first shows
+  update();
+}
+scrollHints($("tools"));
+scrollHints(document.querySelector<HTMLElement>(".tools3d")!);
+
 let toolBeforeSeed: Tool = "wl";
 function armSeed() {
   if (vp.tool !== "seed") toolBeforeSeed = vp.tool;

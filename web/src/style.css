@@ -58,6 +58,16 @@ button { font: inherit; color: inherit; }
   flex: 1;
 }
 .tools::-webkit-scrollbar { display: none; }
+/* rows that scroll sideways: ‹ › where tools are hidden (main.ts scrollHints) */
+.scroll-wrap { position: relative; display: flex; min-width: 0; }
+#bar > .scroll-wrap { flex: 1; }
+#vr-panel > .scroll-wrap { flex: none; }
+.scroll-wrap > :first-child { flex: 1; min-width: 0; }
+.scroll-arrow { position: absolute; top: 0; bottom: 0; z-index: 2; width: 36px; padding: 0 6px; border: 0;
+  font-size: 30px; font-weight: 600; line-height: 1; color: var(--accent-text); cursor: pointer; }
+.scroll-arrow.left { left: 0; text-align: left; background: linear-gradient(to right, var(--surface) 50%, transparent); }
+.scroll-arrow.right { right: 0; text-align: right; background: linear-gradient(to left, var(--surface) 50%, transparent); }
+.scroll-arrow[hidden] { display: none; }
 .tool {
   display: flex;
   flex-direction: column;
@@ -387,7 +397,7 @@ dialog form { margin-top: 14px; text-align: right; }
 @media (max-width: 700px), (max-height: 500px) {
   #side.open { position: absolute; z-index: 10; top: 0; bottom: 0; left: 0; width: min(300px, 86vw); box-shadow: 8px 0 24px rgba(0, 0, 0, .5); }
   #series { width: min(300px, 86vw); }
-  .brand span { display: none; }
+  .brand span, #brand-version { display: none; }   /* room for the tools; the version is on the start page */
   .tool { min-width: 50px; }
   #cine { gap: 6px; }
   #c-pos { min-width: 48px; }

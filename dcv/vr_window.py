@@ -281,7 +281,7 @@ class VRWindow(QMainWindow):
         self.knife_act = self._act("Knife", lambda on: self._set_mode("knife", on), "K",
                                    "Surgical knife: drag around the opening — each area takes the next layer only: "
                                    "scalp, bone, then down to the brain (after Brain). ▾ = how deep", True, "Knife",
-                                   "scalpel")
+                                   "knife")
         kd = QMenu(self)
         grp = QActionGroup(self)
         for key, text in (("next", "Next layer"), ("skin", "Skin only"), ("skull", "Skin + bone"),
@@ -292,7 +292,7 @@ class VRWindow(QMainWindow):
             grp.addAction(a)
             a.triggered.connect(lambda _=False, key=key: setattr(self.vr, "knife_to", key))
         kd.setToolTip("On MR the knife always goes down to the brain (bone does not show)")
-        tb.addWidget(self._tb_button("scalpel", "Knife", "", self.knife_act, kd))
+        tb.addWidget(self._tb_button("knife", "Knife", "", self.knife_act, kd))
         self.inspect_act = self._act("Inspect", lambda on: self._set_mode("inspect", on), "I",
                                      "Click the 3D surface → show HU & the curve that colors it", True, "Inspect",
                                      "inspect")
