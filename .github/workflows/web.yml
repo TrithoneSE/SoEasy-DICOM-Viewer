@@ -7,7 +7,7 @@ name: Web
 on:
   push:
     branches: [main]
-    paths: ["web/**", ".github/workflows/web.yml", "tools/build_synthseg_model.py"]
+    paths: ["web/**", ".github/workflows/web.yml", "tools/build_synthseg_model.py", "dcv/__init__.py"]   # the version number
   pull_request:
     paths: ["web/**"]
   workflow_dispatch:
